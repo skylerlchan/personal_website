@@ -115,7 +115,7 @@ html[data-ground="orange"] .ask-fab { --light: #f4efe6; }
 @keyframes dot-spin { to { transform: rotate(1turn); } }
 
 /* On a phone the button stands under the words, at the same margin, and leaves the corner to the way down. It is there from the first paint. */
-html:has(.dot) .ask-fab { left: 6%; transform: none; animation: none; }
+html:has(.dot) .ask-fab { left: 6%; right: auto; bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px)); transform: none; animation: none; }
 html:has(.dot) .ask-fab:hover { transform: translateY(-2px) scale(1.02); }
 html:has(.dot) .ask-fab[data-hidden="true"] { transform: translateY(24px); }
 
@@ -140,6 +140,10 @@ html:has(.dot) .ask-fab[data-hidden="true"] { transform: translateY(24px); }
 }
 @media (min-width: 560px) and (max-width: 719px) and (orientation: landscape) {
   .dot-w p:not(.dot-big) { max-width: 15em; }
+}
+/* No room for the words beside the arrow. */
+@media (max-width: 345px), (max-width: 719px) and (orientation: landscape) {
+  .dot-cue span { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .dot-panel, .dot-panel[data-open="true"] { transition: none; }
