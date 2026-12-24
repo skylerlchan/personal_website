@@ -78,9 +78,10 @@ export default function RootLayout({
       className={`${geist.variable} ${geistMono.variable} ${fraunces.variable}`}
     >
       <head>
+        {/* Before the first paint: say that a script is coming, so the plain page stays hidden, and whether this is a fresh visit. If the script never comes, the plain page is shown after all. */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var d=document.documentElement;d.setAttribute('data-js','')}catch(e){}})()`,
+            __html: `(function(){try{var d=document.documentElement;d.setAttribute('data-js','');if(!location.hash&&performance.getEntriesByType('navigation')[0].type==='navigate')d.setAttribute('data-open','');setTimeout(function(){window.__dot||d.removeAttribute('data-js')},9e3)}catch(e){}})()`,
           }}
         />
         <script

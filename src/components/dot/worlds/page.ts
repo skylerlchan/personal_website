@@ -32,7 +32,7 @@ export class Page extends World {
     const base = marks.base?.y1 ?? i.y1;
     const size = (i.y1 - i.y0) / 1.3; // the em: a line of this typeface is 1.3 of it tall
     const r = (this.hole = size * 0.15);
-    const D: V2 = [(i.x0 + i.x1) / 2, base - size * 0.605 - r];
+    const D: V2 = [(i.x0 + i.x1) / 2 + size * 0.025, base - size * 0.605 - r];
     this.X = [0, 0, f];
     this.c = D;
     this.dt = f;

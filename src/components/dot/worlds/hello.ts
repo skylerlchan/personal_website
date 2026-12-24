@@ -6,8 +6,8 @@ import { drawSheet, flourish, gulp, inkMesh, joined, pagePrograms, strokes, type
 
 const GAP = 0.13;
 const PEN = strokes(GAP);
-/** When the page opens the camera backs out of the dot and the pen writes the greeting: from, to, in seconds. */
-const WRITE = [0.55, 3.3];
+/** When the page opens the pen writes the greeting: from, to, in seconds. Quick: nobody came to watch a page load. */
+const WRITE = [0, 1.05];
 
 /** "hi, I'm Skyler", written in light on ink. The dot of the i is the way in. */
 export class Hello extends World {
@@ -86,7 +86,7 @@ export class Hello extends World {
     // The last stroke runs on from the r, sweeps back over the name and dots the i.
     const e = PEN.k[PEN.k.length - 1];
     const s: V2 = [x2 + e[0] * em - D[0], D[1] - b2 + e[1] * em];
-    const edge = W - D[0] - 0.09 * em; // as far right as the stroke may go
+    const edge = W - D[0] - (phone ? 26 + 0.05 * em : 0.09 * em); // as far right as the stroke may go: a phone needs room for the line at the side
     const sweep: V2[] = phone
       ? [s, [mix(s[0], edge, 0.62), s[1] + 0.22 * em], [edge, s[1] + 0.66 * em], [edge - 0.03 * em, s[1] + 1.12 * em], [edge - 0.24 * em, s[1] + 1.56 * em], [1.3 * em, 0.58 * em], [0.86 * em, 0.67 * em], [0.45 * em, 0.61 * em], [0.15 * em, 0.41 * em], [0, r * 0.86]]
       : [s, [s[0] + 0.13 * em, s[1] + 0.22 * em], [s[0] + 0.2 * em, s[1] + 0.52 * em], [s[0] + 0.08 * em, s[1] + 0.86 * em], [s[0] - 0.32 * em, s[1] + 1.12 * em], [2.9 * em, 0.86 * em], [1.8 * em, 0.84 * em], [em, 0.74 * em], [0.46 * em, 0.56 * em], [0.14 * em, 0.36 * em], [0, r * 0.86]];
@@ -96,8 +96,8 @@ export class Hello extends World {
   }
 
   update(t: number) {
-    // The first frame of a fresh visit is inside the dot, on the way out of it.
-    this.live ??= t < 0.3 && this.leave > 0.5;
+    // On a fresh visit the first frame is a step into the dot.
+    this.live ??= t < 0.3 && this.leave > 0.1;
     this.t = t;
   }
   /** Seconds on the pulse's clock: it starts once the pen has landed. */
@@ -119,7 +119,7 @@ export class Hello extends World {
       rings: CREAM,
       // The rings are speed, not wallpaper: at rest the ground behind the name is bare.
       speed: 0.55 * Math.max(ss(0.03, 0.3, this.leave), 1 - ss(0.7, 0.97, this.arrive)),
-      reach: this.live && w < 1 ? mix(ink.lead * 0.6, ink.run * 1.01, w * w * (1.6 - 0.6 * w)) : 1e9,
+      reach: this.live && w < 1 ? mix(ink.lead * 0.92, ink.run * 1.01, w * (0.5 + 0.9 * w - 0.4 * w * w)) : 1e9,
       t: this.beat,
       em: this.em,
       dot: this.hole,

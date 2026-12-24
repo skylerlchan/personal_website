@@ -241,7 +241,7 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
         </span>
       </div>
 
-      <div className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-5 [scrollbar-width:none]">
+      <div tabIndex={-1} className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-5 [scrollbar-width:none]">
         {!started ? (
           <div className="flex min-h-[calc(100%+1px)] flex-col justify-end pb-4">
             <h2 className="display text-[1.75rem]">Hey, ask away.</h2>

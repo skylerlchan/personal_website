@@ -24,6 +24,7 @@ export default function Dot({ stops, story }: { stops: Stop[]; story: Story[] })
   const canvas = useRef<HTMLCanvasElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const words = useRef<(HTMLElement | null)[]>([]);
+  const rail = useRef<HTMLDivElement>(null);
   const segs = useRef<(HTMLElement | null)[]>([]);
   const trip = useRef<Handle | null>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -43,6 +44,7 @@ export default function Dot({ stops, story }: { stops: Stop[]; story: Story[] })
 
   useEffect(() => {
     const root = document.documentElement;
+    root.dataset.js = ""; // on a very slow line the plain page has been up meanwhile (see layout.tsx)
     const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]') ?? document.head.appendChild(Object.assign(document.createElement("meta"), { name: "theme-color" }));
     // Without WebGL2, or if drawing ever fails, the same words are a plain page.
     const plain = (e: unknown) => {
@@ -56,21 +58,23 @@ export default function Dot({ stops, story }: { stops: Stop[]; story: Story[] })
       trip.current = mount({
         canvas: canvas.current!,
         track: track.current!,
+        rail: rail.current!,
         words: words.current as HTMLElement[],
         route: stops,
         intro: !location.hash,
         hooks: {
           onStop: setAt,
           onMove(s) {
-            // Past the last stop the way leads back to the first: the bar runs empty again.
+            // Past the last stop the way leads back to the first: the line runs empty again.
             const n = stops.length;
             const f = (i: number) => (i && s > n - 1 ? n - s : s - i + 1);
             segs.current.forEach((el, i) => el?.style.setProperty("--f", Math.min(1, Math.max(0, f(i))).toFixed(3)));
             if (s > 0.03 && trip.current?.ready) setMoved(true);
           },
-          onGround(top, foot) {
+          onGround(top, foot, side) {
             root.dataset.sky = ground(top);
             root.dataset.ground = ground(foot);
+            side.forEach((c, i) => segs.current[i] && (segs.current[i]!.dataset.ground = ground(c)));
             meta.content = hex(top);
           },
           onFail: plain,
@@ -136,25 +140,6 @@ export default function Dot({ stops, story }: { stops: Stop[]; story: Story[] })
       </div>
 
       <header className="dot-top" inert={!!panel}>
-        <div className="dot-bar" onClick={(e) => (e.target as HTMLElement).closest(".dot-seg") || show("map", e)}>
-          {story.map((s, i) => (
-            <button
-              key={s.id}
-              type="button"
-              className="dot-seg"
-              tabIndex={-1}
-              aria-hidden
-              title={s.short}
-              ref={(el) => {
-                segs.current[i] = el;
-              }}
-              onClick={() => jump(i)}
-            >
-              <i />
-              <b />
-            </button>
-          ))}
-        </div>
         <button type="button" className="dot-skip" aria-haspopup="dialog" aria-expanded={panel === "map"} onClick={(e) => show("map", e)}>
           Skip to
           <svg viewBox="0 0 10 6" aria-hidden fill="none" strokeLinecap="round" strokeLinejoin="round">
@@ -163,6 +148,27 @@ export default function Dot({ stops, story }: { stops: Stop[]; story: Story[] })
           </svg>
         </button>
       </header>
+      {/* How far down we are: one piece per stop, filled from the top. It stands where a scrollbar would, so nobody swipes sideways. */}
+      <div ref={rail} className="dot-rail" inert={!!panel} onClick={(e) => (e.target as HTMLElement).closest(".dot-seg") || show("map", e)}>
+        {story.map((s, i) => (
+          <button
+            key={s.id}
+            type="button"
+            className="dot-seg"
+            tabIndex={-1}
+            aria-hidden
+            data-name={s.short}
+            style={{ "--f": i ? 0 : 1 } as React.CSSProperties}
+            ref={(el) => {
+              segs.current[i] = el;
+            }}
+            onClick={() => jump(i)}
+          >
+            <i />
+            <b />
+          </button>
+        ))}
+      </div>
 
       <main inert={!!panel}>
         {story.map((s, i) => {
@@ -235,11 +241,14 @@ export default function Dot({ stops, story }: { stops: Stop[]; story: Story[] })
             </section>
           );
         })}
-        <div className="dot-hint" data-on={!moved} aria-hidden>
-          <svg viewBox="0 0 12 18">
-            <path d="M6 1.5v14M1.2 11 6 15.8 10.8 11" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </div>
+        <button type="button" className="dot-cue" data-on={!moved} onClick={() => jump(1)}>
+          <span>Scroll down</span>
+          <b>
+            <svg viewBox="0 0 24 24" aria-hidden>
+              <path d="M12 3.5v17M4.5 13l7.5 7.5 7.5-7.5" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </b>
+        </button>
       </main>
 
       <Panel open={panel === "map"} label="Skip to" onClose={hide}>
@@ -286,7 +295,7 @@ function Panel({ open, label, onClose, children }: { open: boolean; label: strin
     x.current?.focus({ preventScroll: true });
   }, [open]);
   return (
-    <div ref={box} className="dot-panel" role="dialog" aria-modal="true" aria-label={label} data-open={open} inert={!open}>
+    <div ref={box} tabIndex={-1} className="dot-panel" role="dialog" aria-modal="true" aria-label={label} data-open={open} inert={!open}>
       <div className="dot-in">
         <button ref={x} type="button" className="dot-x" onClick={onClose} aria-label="Close">
           <svg viewBox="0 0 14 14" aria-hidden>

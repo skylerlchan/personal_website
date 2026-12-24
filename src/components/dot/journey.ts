@@ -95,7 +95,7 @@ export class Stage {
   private vp(w: World, cam: Cam): M4 {
     const { W, H } = this.g;
     const { f, c, X, psi } = cam;
-    const n = w.near;
+    const n = Math.min(w.near, Math.max(0.5 * (X[2] - w.portal().p[2]), w.near * 0.02));
     const r = w.far;
     const P = [(2 * f) / W, 0, 0, 0, 0, (2 * f) / H, 0, 0, 1 - (2 * c[0]) / W, (2 * c[1]) / H - 1, -(r + n) / (r - n), -1, 0, 0, (-2 * r * n) / (r - n), 0];
     return m4.all(P, m4.Z(-psi), m4.T(-X[0], -X[1], -X[2]));
@@ -203,7 +203,7 @@ export class Stage {
       const link: Link = { i, w, cam, vp: this.vp(w, cam), box, lvl, shadow: kit.slot(lvl) };
       chain.push(link);
       const o = w.portal();
-      if (cam.X[2] - o.p[2] <= w.near) break;
+      if (cam.X[2] - o.p[2] <= w.near * 0.04) break;
       const [ox, oy, sc] = this.project(cam, o.p);
       const r = sc * o.r;
       if (lvl === 0) this.hole = { x: ox, y: oy, r };
