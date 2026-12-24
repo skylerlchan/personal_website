@@ -37,6 +37,8 @@ const NECK = 0.76;
 const KEY = v3.norm([-0.45, 0.62, 0.8]);
 const RIM_LIGHT = v3.norm([0.6, -0.62, -0.35]);
 const SUN = v3.norm([-0.3, 0.45, 1]);
+/** Radius of the ball of space the shadow is drawn for. */
+const REACH = 0.75;
 
 const B = { racket: 0, scene: 1, ball: 2 };
 const M = { frame: 0, guard: 1, shaft: 2, tape: 3, line: 4, trace: 5, ball: 6, bore: 7, dot: 8, black: 9 };
@@ -55,18 +57,19 @@ function hoop(a: number, o = 0): V2 {
   const l = Math.hypot(dx, dy);
   return [scale * (Math.sin(a) - (EGG / 2) * Math.sin(2 * a)) + (o * dy) / l, (1 - Math.cos(a)) / 2 - (o * dx) / l];
 }
-/** Half width of the head at height y, moved out by o. */
-function half(y: number, o = 0) {
-  let a = 0.02;
-  let b = Math.PI - 0.02;
-  // The outline runs up one side without turning back, so halving finds it.
+/** The angle at which the head is widest. */
+const WIDEST = Math.acos((1 - Math.sqrt(1 + 8 * EGG * EGG)) / (4 * EGG));
+/** The angle where side c of the hoop, 0 for across and 1 for up, passes the value x: it grows from a to b without turning back, so halving finds it. */
+function pass(c: 0 | 1, x: number, o: number, a: number, b: number) {
   for (let i = 0; i < 22; i++) {
     const m = (a + b) / 2;
-    if (hoop(m, o)[1] < y) a = m;
+    if (hoop(m, o)[c] < x) a = m;
     else b = m;
   }
-  return hoop(a, o)[0];
+  return a;
 }
+/** Half width of the head at height y, moved out by o. */
+const half = (y: number, o = 0) => hoop(pass(1, y, o, 0.02, Math.PI - 0.02), o)[0];
 
 // ---- The impact.
 
@@ -90,6 +93,26 @@ type Hit = {
   /** Per frame: height of the ball over the strings, and how hard strings and wall press on it. */
   run: Float32Array;
 };
+/** One over the area of a cell. */
+const FINE = 1 / (CELL * CELL);
+/** One step of the string bed, `wide` nodes in each row: every string is pulled straight by the ones around it, pushed by the ball, and slowed. */
+function ripple(z: Float32Array, v: Float32Array, push: Float32Array, wide: Int32Array, h: number, damp: number) {
+  for (let j = 1; j < NY - 1; j++) {
+    const from = j * NX + MID;
+    const to = from + wide[j];
+    for (let q = from; q < to; q++) v[q] += h * ((z[q - 1] + z[q + 1] + z[q - NX] + z[q + NX] - 4 * z[q]) * FINE - push[q] - damp * v[q]);
+  }
+  for (let j = 1; j < NY - 1; j++) {
+    const from = j * NX + MID;
+    const to = from + wide[j];
+    for (let q = from; q < to; q++) z[q] += h * v[q];
+    z[from - 1] = z[from + 1];
+  }
+}
+/** Write the right half of the bed and its mirror image into the block of all frames, from place `at` on. */
+function keep(net: Float32Array, at: number, z: Float32Array) {
+  for (let m = at + MID; m < at + NX * NY; m += NX) for (let i = 0; i <= MID; i++) net[m + i] = net[m - i] = z[m - at + i];
+}
 /**
  * One round trip of the ball, worked out once: a membrane with a fixed edge, a
  * soft heavy ball that falls into it, and a wall that sends the ball back.
@@ -97,24 +120,21 @@ type Hit = {
  */
 function strike(): Hit {
   const n = NX * NY;
-  // Left and right are the same, so it is worked out for the right half and mirrored.
-  const nodes: number[] = [];
+  // Left and right are the same, so it is worked out for the right half and mirrored: from the middle on, so many nodes in each row.
+  const wide = new Int32Array(NY);
   // The ball lands as a wide, flat cushion: how far below its middle it touches, node by node.
   const under: number[] = [];
   const low: number[] = [];
   for (let j = 1; j < NY - 1; j++) {
     const w = half(j * CELL, -RAIL[0]);
-    for (let i = MID; i < NX - 1; i++) {
-      const x = (i - MID) * CELL;
-      if (x >= w) continue;
-      nodes.push(j * NX + i);
-      const r = Math.hypot(x, j * CELL - SWEET) / (BALL * 1.45);
+    while (wide[j] < NX - 1 - MID && wide[j] * CELL < w) wide[j]++;
+    for (let i = 0; i < wide[j]; i++) {
+      const r = Math.hypot(i * CELL, j * CELL - SWEET) / (BALL * 1.45);
       if (r >= 1) continue;
-      under.push(j * NX + i);
+      under.push(j * NX + MID + i);
       low.push(BALL * (0.5 + 0.5 * Math.sqrt(1 - r * r)));
     }
   }
-  const inside = Int32Array.from(nodes);
   const h = 0.008;
   const speed = 1.55;
   const mass = 0.17;
@@ -145,12 +165,7 @@ function strike(): Hit {
     if (!off && !F && u > 0) off = t;
     // It rings freely after the hit and is calm again by the next.
     const damp = off ? 0.7 + 5 * ss(off + 0.4, off + 1.1, t) : 0.7;
-    for (let k = 0; k < inside.length; k++) {
-      const q = inside[k];
-      v[q] += h * ((z[q - 1] + z[q + 1] + z[q - NX] + z[q + NX] - 4 * z[q]) / (CELL * CELL) - push[q] - damp * v[q]);
-    }
-    for (let k = 0; k < inside.length; k++) z[inside[k]] += h * v[inside[k]];
-    for (let q = MID; q < n; q += NX) z[q - 1] = z[q + 1];
+    ripple(z, v, push, wide, h, damp);
     const deep = Math.max(0, c - BALL - FLY);
     if (deep && !fast) fast = u;
     if (deep && u > 0) wall = t;
@@ -160,7 +175,7 @@ function strike(): Hit {
     press += (F - press) * 0.09;
     felt += (press - felt) * 0.09; // rubber takes a moment to give
     if (step % 2) continue;
-    for (let q = 0; q < n; q++) net[(step / 2) * n + q] = z[q % NX < MID ? q + 2 * (MID - (q % NX)) : q];
+    keep(net, (step / 2) * n, z);
     run.set([c, felt, deep], (step / 2) * 3);
   }
   const frames = Math.ceil(step / 2);
@@ -186,12 +201,14 @@ const SHAFT: V3[] = [
 /** The racket without its strings. Returns how much of the mesh that is: the rest is a black sheet that fills the head. */
 function racket(o: Geo) {
   // Lines run along the frame, so its rings are whole hoops, one for each point of the frame's section. Those are close together, or a sliver of false light runs along every edge that turns away from us.
+  const mid = Array.from({ length: 120 }, (_, j) => hoop((TAU * j) / 120));
+  const outer = Array.from({ length: 120 }, (_, j) => hoop((TAU * j) / 120, RAIL[0]));
   o.loft(
     Array.from({ length: 41 }, (_, i) => {
       const q = Math.PI + (TAU * i) / 40;
-      const w = RAIL[0] * pw(Math.cos(q), 0.62);
+      const w = pw(Math.cos(q), 0.62);
       const d = RAIL[1] * pw(Math.sin(q), 0.62);
-      return Array.from({ length: 120 }, (_, j): V3 => [...hoop((TAU * j) / 120, w), d]);
+      return mid.map(([x, y], j): V3 => [x + (outer[j][0] - x) * w, y + (outer[j][1] - y) * w, d]);
     }),
     B.racket,
     M.frame,
@@ -203,7 +220,7 @@ function racket(o: Geo) {
     const a = mix(-0.03, TAU + 0.03, i / 100);
     const p = hoop(a, -RAIL[0]);
     const q = hoop(a, 0);
-    P.push([...p, -0.012]);
+    P.push([p[0], p[1], -0.012]);
     U.push([(q[0] - p[0]) / RAIL[0], (q[1] - p[1]) / RAIL[0], 0]);
   }
   o.band(P, () => 0.0285, () => 0.003, U, 0, B.racket, M.black, 8);
@@ -214,7 +231,8 @@ function racket(o: Geo) {
       Array.from({ length: 140 }, (_, j): V3 => {
         const a = j < 124 ? mix(1.9, TAU - 1.9, j / 124) : mix(TAU - 1.9, TAU + 1.9, (j - 124) / 16) % TAU;
         const on = ss(1.95, 2.2, a) * ss(TAU - 1.95, TAU - 2.2, a);
-        return [...hoop(a, RAIL[0] + mix(-0.012, 0.0125 * w, on)), RAIL[1] * d * mix(0.7, 1.04, on)];
+        const [x, y] = hoop(a, RAIL[0] + mix(-0.012, 0.0125 * w, on));
+        return [x, y, RAIL[1] * d * mix(0.7, 1.04, on)];
       }),
     ),
     B.racket,
@@ -280,8 +298,11 @@ function rubber(o: Geo) {
   // Its wall, and black at the bottom, so that the light on the wall never runs into the next world. That one lies on a black floor: the edge between them is the window's own.
   const wall = (k: number): V2 => [z - DEEP * BALL * k, mix(r, r * NECK, k)];
   const [low, neck] = wall(1);
+  const inside = o.i.length;
   o.lathe([wall(0.65), wall(0)], m4.id(), B.ball, M.bore, SIDES);
   o.lathe([[low - 0.01 * BALL, neck * 0.96], [low, neck * 1.003], wall(0.65)], m4.id(), B.ball, M.black, SIDES);
+  // We look into it, so its inner side is the one to draw.
+  for (let t = inside; t < o.i.length; t += 3) [o.i[t], o.i[t + 1]] = [o.i[t + 1], o.i[t]];
   const x = v3.norm(v3.cross([0, 1, 0], TWIN));
   o.lathe(arc(0, DOT, 3, BALL * 1.006), m4.basis(x, v3.cross(TWIN, x), TWIN, [0, 0, 0]), B.ball, M.dot, 56);
   return skin;
@@ -289,6 +310,10 @@ function rubber(o: Geo) {
 
 type Gut = {
   m: Mesh;
+  /** How many of its indices are the string itself. The rest is its outline. */
+  tube: number;
+  /** Length so far, step by step. */
+  S: number[];
   /** Lengths of string: all of it, the mains, up to where the last one begins, and up to where the ball will hit. */
   end: number;
   mains: number;
@@ -338,20 +363,11 @@ function string(g: Gfx): Gut {
   };
   // At a crossing the two lie on each other, as strings do.
   const over = (x: number, y: number) => LIFT * Math.cos(Math.PI * (x / GAP[0])) * Math.cos(Math.PI * ((y - SWEET) / GAP[1]));
-  const inner = (y: number) => half(y, -RAIL[0] * 0.6);
+  const inner = -RAIL[0] * 0.6;
   const main = (i: number, up: boolean) => {
     const x = (i - MIDDLE) * GAP[0];
-    // Its two ends: where the head is as wide as the main is far out.
-    const [low, top] = [0, 1].map((end) => {
-      let a = 0.67;
-      let b = end;
-      for (let q = 0; q < 20; q++) {
-        const m = (a + b) / 2;
-        if (inner(m) > Math.abs(x)) a = m;
-        else b = m;
-      }
-      return a;
-    });
+    // Its two ends: where the head is as wide as the main is far out. The middle one goes all the way, and in a hair beside the very top.
+    const [low, top] = x ? [0, Math.PI].map((end) => hoop(pass(0, Math.abs(x), inner, end, WIDEST), inner)[1]) : [0, 1 - 3.15e-7];
     run([x, up ? low : top], [x, up ? top : low], 60, i, over);
   };
   // It begins with the third main: there a phone sees the line go in, clear of everything else.
@@ -359,7 +375,7 @@ function string(g: Gfx): Gut {
   const mains = path.length;
   for (let j = CROSSES - 1; j >= 0; j--) {
     const y = SWEET + (6 - j) * GAP[1];
-    const w = inner(y) * (j % 2 ? -1 : 1);
+    const w = half(y, inner) * (j % 2 ? -1 : 1);
     run([w, y], [-w, y], 44, MAINS + j, (x) => -over(x, y));
   }
   const crosses = path.length;
@@ -375,26 +391,40 @@ function string(g: Gfx): Gut {
     done[p.no] = S[i];
   });
   const nv = 8;
-  const v: number[] = [];
-  const f: number[] = [];
+  const round = Array.from({ length: nv }, (_, q): V2 => [Math.cos((TAU * q) / nv), Math.sin((TAU * q) / nv)]);
+  const v = new Float32Array(path.length * nv * 12);
+  const f = new Uint32Array((path.length - 1) * (nv - 1) * 6);
+  let nf = 0;
+  const tri = (a: number, b: number, c: number) => {
+    f[nf++] = a;
+    f[nf++] = b;
+    f[nf++] = c;
+  };
   path.forEach((p, i) => {
     const a = path[Math.max(0, i - 1)];
     const b = path[Math.min(path.length - 1, i + 1)];
     const l = Math.hypot(b.x - a.x, b.y - a.y) || 1;
     const cross = MAINS + clamp(Math.round(6 - (p.y - SWEET) / GAP[1]), 0, CROSSES - 1);
     const woven = i < mains ? (from[cross] + done[cross]) / 2 : i < crosses ? S[i] : 0;
+    const one = [p.x, p.y, p.lift, S[i], (b.x - a.x) / l, (b.y - a.y) / l, 0, 0, p.pin, woven, p.no < 0 ? 1e3 : done[p.no], p.at];
     for (let q = 0; q < nv; q++) {
-      const t = (TAU * q) / nv;
-      v.push(p.x, p.y, p.lift, S[i], (b.x - a.x) / l, (b.y - a.y) / l, Math.cos(t), Math.sin(t), p.pin, woven, p.no < 0 ? 1e3 : done[p.no], p.at);
-      if (i + 1 < path.length) {
-        const c = i * nv + q;
-        const d = i * nv + ((q + 1) % nv);
-        f.push(c, d, c + nv, c + nv, d, d + nv);
-      }
+      [one[6], one[7]] = round[q];
+      v.set(one, (i * nv + q) * 12);
+      if (i + 1 === path.length || q === 5 || q === 6) continue; // two sides of the eight always face away
+      const c = i * nv + q;
+      const d = i * nv + ((q + 1) % nv);
+      tri(d, c, c + nv);
+      tri(d, c + nv, d + nv);
     }
   });
+  // Its outline is flat: two of the corners are enough.
+  const tube = nf;
+  for (let c = 0; c + nv < path.length * nv; c += nv) {
+    tri(c, c + nv / 2, c + nv);
+    tri(c + nv, c + nv / 2, c + nv + nv / 2);
+  }
   const start = path.findIndex((p) => p.no === MIDDLE);
-  return { m: g.mesh(v, f, [4, 4, 4]), end: done[MIDDLE], mains: S[mains], last: S[start], leap: S[start] + path[start].y - SWEET, door: [path[0].x, path[0].y] };
+  return { m: g.mesh(v, f, [4, 4, 4]), tube, S, end: done[MIDDLE], mains: S[mains], last: S[start], leap: S[start] + path[start].y - SWEET, door: [path[0].x, path[0].y] };
 }
 
 /**
@@ -410,7 +440,7 @@ uniform mat4 uR,uVP,uL;uniform highp sampler3D uZ;uniform vec3 uEye,uKey;uniform
 out vec3 vP;out vec4 vS;out vec3 vH;
 float D(vec2 p){return texture(uZ,vec3((p.x*48.+${MID}.5)/${NX}.,(p.y*48.+.5)/${NY}.,uT)).r*uAmp;}
 void main(){
- vec2 p=aP.xy,d=aD.xy;const float e=.014;
+ float past=max(0.,aP.w-uHead);vec2 d=aD.xy,p=aP.xy-d*past;const float e=.014; // the last step ends where the string has got to
  float z=D(p);vec2 q=vec2(D(p+vec2(e,0.))-D(p-vec2(e,0.)),D(p+vec2(0.,e))-D(p-vec2(0.,e)))/(2.*e)*aS.x;z*=aS.x;
  float age=uHead-aS.z; // a string twangs when it is pulled tight, but hardly once it is woven in
  float pluck=age>0.?(aS.y>aS.z?.03:.003)*exp(-age*.9)*sin(age*7.)*sin(3.1416*aS.w):0.;
@@ -418,24 +448,24 @@ void main(){
  vec4 w=uR*vec4(p+.22*z*q,z+aP.z*smoothstep(0.,.3,uHead-aS.y)+pluck,1.);
  N=mat3(uR)*N;T=mat3(uR)*T;vP=w.xyz+N*uGut;
  // Light as it falls across the string, whichever way that runs, and never so far from the eye that only a sliver of the string is lit.
- vec3 E=normalize(uEye-w.xyz),L=normalize(E-T*dot(E,T)*.999)+.6*normalize(uKey-T*dot(uKey,T)*.999);vH=vec3(aP.w,dot(q,q),dot(N,normalize(L)));
- // Its outline is a ribbon inside it that faces us: behind the front of this string, before any string it crosses.
- if(uGrow>0.){vec3 s=cross(T,E);s/=max(length(s),.01);vP=w.xyz+s*dot(N,s)*(uGut+uGrow*distance(uEye,vP)/uPx)+E*uGut*.35;}
+ vec3 E=normalize(uEye-w.xyz),L=normalize(E-T*dot(E,T)*.999)+.6*normalize(uKey-T*dot(uKey,T)*.999);vH=vec3(aP.w-past,dot(q,q),dot(N,normalize(L)));
+ // Its outline is a ribbon inside it that faces us: behind the front of this string, before any string it crosses. It is as wide as the eight corners are from there.
+ if(uGrow>0.){vec3 s=cross(T,E);s/=max(length(s),.01);float c=dot(N,s),a=min(abs(c),1.),b=sqrt(1.-a*a);vP=w.xyz+s*sign(c)*max(max(a,b),(a+b)*.7071)*(uGut+uGrow*distance(uEye,vP)/uPx)+E*uGut*.35;}
  vS=uL*vec4(vP,1.);gl_Position=uVP*vec4(vP,1.);
 }`;
 const NET_FS =
   ENG +
   SHADOW +
   `
-in vec3 vP,vH;in vec4 vS;uniform vec3 uEye,uA,uB,uC;uniform float uHead,uTip,uLast,uLeap,uLoad,uP,uPx,uFlat;out vec4 o;
+in vec3 vP,vH;in vec4 vS;uniform vec3 uEye,uA,uB,uC;uniform float uHead,uTip,uLast,uLeap,uLoad,uP,uPx,uFlat;uniform vec4 uBall;out vec4 o;
 void main(){
- if(vH.x>uHead)discard;
  if(uFlat>.5){o=vec4(uA,1.);return;}
  // Too thin for engraved lines: a clean lit side and a clean dark one, and in the shadow of the ball a thinner lit side.
- float lit=clamp((vH.z-mix(.72,-.1,shadow(vS,1.)))/fwidth(vH.z)+.5,0.,1.);
+ float lit=clamp((vH.z-mix(.72,-.1,distance(vS.xy,uBall.xy)<uBall.w?shadow(vS,1.):1.))/fwidth(vH.z)+.5,0.,1.);
+ float g=mix(distance(uEye,vP)/uPx,gr(vH.x),.8);
  // The colour it leaves in: where the ball stretches it, where it is being pulled through, and all along the last one, which leaves with the ball.
  float hot=max(uLoad*smoothstep(.2,.5,vH.y),max(uTip*smoothstep(1.4,.3,uHead-vH.x),step(vH.x,uLeap)*step(uLast,vH.x)));
- o=vec4(mix(uA,mix(uB,uC,eng(vH.x+.5,mix(distance(uEye,vP)/uPx,gr(vH.x),.8),hot,uP*1.4)),lit),1.);
+ o=vec4(mix(uA,mix(uB,uC,hot>0.?eng(vH.x+.5,g,hot,uP*1.4):0.),lit),1.);
 }`;
 
 /** Links of the trace in all, and up to where it is clear of its string, where it lands on the ball, and where the opening begins. */
@@ -444,6 +474,7 @@ const CLEAR = 3;
 const LAND = 40;
 const EDGE = 56;
 const SIDES = 18;
+const ROUND = Array.from({ length: SIDES + 1 }, (_, j) => [Math.cos((TAU * j) / SIDES), Math.sin((TAU * j) / SIDES)]);
 /** The orange trace: a round cord through points that move, written straight into its mesh. */
 class Cord {
   readonly mesh: Mesh;
@@ -452,17 +483,18 @@ class Cord {
   private p = new Float32Array((LINKS + 1) * 4);
 
   constructor(private g: Gfx) {
-    const v: number[] = [];
+    const row = SIDES + 1;
+    const v = (this.v = new Float32Array((LINKS + 1) * row * 10));
+    for (let q = 0; q < v.length; q += 10) {
+      v[q + 8] = B.scene;
+      v[q + 9] = M.trace;
+    }
     const f: number[] = [];
-    for (let i = 0; i <= LINKS; i++)
-      for (let j = 0; j <= SIDES; j++) {
-        v.push(0, 0, 0, 0, 0, 0, 0, 0, B.scene, M.trace);
-        if (i < LINKS && j < SIDES) {
-          const q = i * (SIDES + 1) + j;
-          f.push(q, q + 1, q + SIDES + 1, q + 1, q + SIDES + 2, q + SIDES + 1);
-        }
+    for (let i = 0; i < LINKS; i++)
+      for (let j = 0; j < SIDES; j++) {
+        const q = i * row + j;
+        f.push(q + 1, q, q + row, q + row + 1, q + 1, q + row);
       }
-    this.v = new Float32Array(v);
     this.mesh = g.mesh(this.v, f, LAYOUT, true);
   }
 
@@ -502,8 +534,7 @@ class Cord {
       const bz = tx * ny - ty * nx;
       if (i) len += Math.hypot(p[q] - p[q - 4], p[q + 1] - p[q - 3], p[q + 2] - p[q - 2]);
       for (let j = 0; j <= SIDES; j++) {
-        const c = Math.cos((TAU * j) / SIDES);
-        const s = Math.sin((TAU * j) / SIDES);
+        const [c, s] = ROUND[j];
         const o = (i * (SIDES + 1) + j) * 10;
         v[o + 3] = nx * c + bx * s;
         v[o + 4] = ny * c + by * s;
@@ -567,7 +598,7 @@ export class Squash extends World {
   private bed: WebGLTexture;
   private net: Prog;
   private mats!: Packed;
-  private bones: number[] = [];
+  private bones = new Float32Array(3 * 16);
 
   /** The racket as we fall toward it, at rest, and when it meets the ball. Where the ball waits meanwhile, and where it hangs. */
   private pose!: Record<"far" | "home" | "hit", Pose>;
@@ -842,7 +873,7 @@ export class Squash extends World {
       stretch([0, 0, 1], 1 - glass, 1 + glass * 0.4),
       this.turn,
     );
-    this.bones = [...this.swing, ...m4.id(), ...this.place];
+    [this.swing, m4.id(), this.place].forEach((m, i) => this.bones.set(m, i * 16));
     this.tow(now, q);
   }
 
@@ -944,7 +975,7 @@ export class Squash extends World {
 
   /** Only the ball throws a shadow: it runs across the strings to meet the ball where it lands. */
   shade(s: Shadow) {
-    this.k.shade(s, [{ m: this.ball, bones: this.bones, count: this.skin }], SUN, m4.pt(this.swing, [0, SWEET, 0.1]), 0.75);
+    this.k.shade(s, [{ m: this.ball, bones: this.bones, count: this.skin }], SUN, m4.pt(this.swing, [0, SWEET, 0.1]), REACH);
   }
 
   portal(): Portal {
@@ -957,16 +988,22 @@ export class Squash extends World {
     const { g, k, gut, hit, arrive } = this;
     const { gl } = g;
     const o = { ...this.scene(v), bones: this.bones, key: KEY, rim: RIM_LIGHT, mats: this.mats, pitch: g.pitch(3.4), shadow: v.shadow, flow: this.flow };
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.FRONT);
     // Black on black: a thin lit edge all around the racket, and only around it, not in the head.
     this.behind(() => {
       k.halo(this.solid, { ...o, count: this.body }, 1.1 * g.dpr, CREAM);
+      gl.disable(gl.CULL_FACE);
       k.halo(this.solid, { ...o, first: this.body, count: this.solid.n - this.body }, 0, INK);
+      gl.enable(gl.CULL_FACE);
     });
     k.solid(this.solid, { ...o, count: this.body });
     for (const m of [this.tape!, this.lead!.m]) {
       k.halo(m, o, 1.5 * g.dpr, INK, 4);
       k.solid(m, o);
+      gl.disable(gl.CULL_FACE); // from outside the window we look into the line's open end
     }
+    gl.enable(gl.CULL_FACE);
 
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_3D, this.bed);
@@ -993,18 +1030,30 @@ export class Squash extends World {
       uC: this.lineOut,
       uP: o.pitch,
       uTx: 1 / v.shadow.size,
-      uGrow: (g.phone ? 1.1 : 1.4) * g.dpr,
-      uFlat: 1,
+      // Where the ball's shadow is in the map: only there does a string have to look for it. Twice the ball leaves room for how flat it can get.
+      uBall: [...m4.pt(v.shadow.L, [this.place[12], this.place[13], this.place[14]]), (BALL * 2) / REACH],
+      uGrow: 0,
+      uFlat: 0,
     });
-    g.draw(gut.m);
-    g.set(this.net, { uGrow: 0, uFlat: 0 });
-    g.draw(gut.m);
+    // Only as far as it has got.
+    const all = gut.S.length - 1;
+    const now = gut.S.findIndex((s) => s >= this.head);
+    const steps = now < 0 ? all : now;
+    g.draw(gut.m, 0, (gut.tube / all) * steps);
+    gl.disable(gl.CULL_FACE);
+    g.set(this.net, { uGrow: (g.phone ? 1.1 : 1.4) * g.dpr, uFlat: 1 });
+    g.draw(gut.m, gut.tube, ((gut.m.n - gut.tube) / all) * steps);
+    gl.enable(gl.CULL_FACE);
 
     // The ball is on our side of the strings, however deep it sinks: wipe out what is there, a little wider than the ball. Then a lit edge, black on black, and the ball.
     const skin = { ...o, count: this.skin };
+    // With its far side, or the strings would show in the opening.
+    gl.disable(gl.CULL_FACE);
     this.behind(() => k.halo(this.ball, skin, 3.4 * g.dpr, INK));
+    gl.enable(gl.CULL_FACE);
     k.halo(this.ball, skin, 1.3 * g.dpr, CREAM, 4);
     k.solid(this.ball, o);
+    gl.disable(gl.CULL_FACE); // the trace is open where it has got to
     const { trace } = this;
     const links = this.reach * LINKS;
     if (!links) return;

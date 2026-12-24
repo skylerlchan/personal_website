@@ -122,8 +122,8 @@ export function mount(o: { canvas: HTMLCanvasElement; track: HTMLElement; rail: 
     if (Q.n < 18) return;
     const mean = Q.sum / Q.n;
     Q.n = 0;
-    // Exactly every other turn of the screen: we are slow, or the phone is saving power and never gives more. One try tells.
-    const even = mean > 30 && Q.max - Q.min < 4;
+    // Slow, but as regular as a clock: either we are, or the screen never gives more (50 Hz, a phone saving power). One try tells.
+    const even = mean > 18.6 && Q.max - Q.min < 4;
     const k = Q.k;
     if (Q.was) {
       if (even) [Q.k, Q.ups] = [Q.was, -1];
@@ -146,10 +146,12 @@ export function mount(o: { canvas: HTMLCanvasElement; track: HTMLElement; rail: 
   };
   /** Worlds still to be made, or made again for a new screen, in quiet moments. */
   const build: number[] = [];
+  /** Not innerWidth: on an iPhone that is only the part you have zoomed in on. */
+  const wide = () => cv.clientWidth || innerWidth;
   /** Where the line at the right edge begins and ends. */
   let railY = [0, 0];
   const layout = () => {
-    g.W = innerWidth;
+    g.W = wide();
     g.H = cv.clientHeight || innerHeight;
     g.phone = !matchMedia(WIDE).matches;
     stage.middle = innerHeight / 2;
@@ -231,6 +233,12 @@ export function mount(o: { canvas: HTMLCanvasElement; track: HTMLElement; rail: 
     let to = dir > 0 ? (y - k > pull ? k + 1 : k) : y - k < 1 - pull ? k : k + 1;
     // One flick, one world. A very hard one goes further, and so does a second one before the first has landed.
     if (flick && lifted) to += dir * (Math.abs(speed) > 6.6 ? 2 : Math.abs(speed) > 4.4 || (to === missed && Math.abs(to - y) < 0.5) ? 1 : 0);
+    return reach(to);
+  }
+  /** As far as the way goes. A step beyond the loop, asked for before we are through it, is taken once we have landed. */
+  let onward = false;
+  function reach(to: number) {
+    onward = endless && to > N;
     return clamp(to, 0, end());
   }
   function send(to: number) {
@@ -250,12 +258,16 @@ export function mount(o: { canvas: HTMLCanvasElement; track: HTMLElement; rail: 
     S.s = to % N;
     extend(S.s === N - 1);
     if (Math.abs(raw() - S.s) > 0.002) put(S.s);
+    if (to === N && onward) send(1);
+    onward = false;
   }
   function go(i: number, instant = false) {
     intro = 0;
     grip = null;
-    if (instant || calmly.matches) land(i);
-    else if (Math.abs(i - S.s) > 1e-3) send(i);
+    if (instant || calmly.matches) {
+      land(i);
+      landed = performance.now();
+    } else if (Math.abs(i - S.s) > 1e-3) send(i);
   }
 
   on<TouchEvent>(window, "touchstart", (e) => {
@@ -268,7 +280,7 @@ export function mount(o: { canvas: HTMLCanvasElement; track: HTMLElement; rail: 
       touching = ev.touches.length > 0;
       lifted = !touching;
     });
-  const wheel = { at: -1e9, last: -1e9, began: 0, sign: 0, level: 0, peak: 0 };
+  const wheel = { at: -1e9, last: -1e9, sign: 0, level: 0, peak: 0 };
   on<WheelEvent>(window, "wheel", (e) => {
     if (e.ctrlKey || !e.deltaY || S.paused || (e.target as HTMLElement).closest?.(".drawer")) return;
     const t = performance.now();
@@ -281,12 +293,11 @@ export function mount(o: { canvas: HTMLCanvasElement; track: HTMLElement; rail: 
     wheel.sign = sign;
     wheel.level = fresh ? px : mix(wheel.level, px, 0.25);
     wheel.peak = fresh ? px : Math.max(wheel.peak, px);
-    if (fresh) wheel.began = t;
     // A trackpad goes on for a second after the fingers have left, ever weaker: that is not a hand.
     if (px < wheel.level * 0.97 || px < wheel.peak * 0.25) return;
     if (fall && sign === dir) {
       // Already on the way there. Another flick goes one further; a wheel that just keeps turning rests a moment first.
-      if (fresh ? Math.abs(fall.to - S.s) < 0.5 : landed && t - landed > 650) send(clamp(fall.to + dir, 0, end()));
+      if (fresh ? Math.abs(fall.to - S.s) < 0.5 : landed && t - landed > 650) send(reach(fall.to + dir));
       return;
     }
     wheel.at = t;
@@ -315,7 +326,7 @@ export function mount(o: { canvas: HTMLCanvasElement; track: HTMLElement; rail: 
       e.preventDefault();
       // A key held down goes on after a moment's rest at each stop, like a wheel that keeps turning.
       if (e.repeat && (fall || performance.now() - landed < 650)) return;
-      go(clamp(to, 0, N));
+      go(to > N ? reach(to) : clamp(to, 0, N));
     },
     { passive: false },
   );
@@ -395,7 +406,10 @@ export function mount(o: { canvas: HTMLCanvasElement; track: HTMLElement; rail: 
     T += dt;
     owed += dt;
 
-    if (devicePixelRatio !== ratio) sharp();
+    if (devicePixelRatio !== ratio) {
+      sharp();
+      calmAt = -1;
+    }
     const page = raw();
     const d = page - prev;
     prev = page;
@@ -540,7 +554,7 @@ export function mount(o: { canvas: HTMLCanvasElement; track: HTMLElement; rail: 
   // ---- Start.
   on(window, "resize", () => {
     // A phone's bars come and go, but the canvas is as tall as the screen without them: nothing to redo.
-    if (innerWidth === g.W && cv.clientHeight === g.H) return;
+    if (wide() === g.W && cv.clientHeight === g.H) return;
     const at = dest(); // where we were before the page changed length
     layout();
     calmAt = -1;
@@ -558,6 +572,8 @@ export function mount(o: { canvas: HTMLCanvasElement; track: HTMLElement; rail: 
   function destroy() {
     cancelAnimationFrame(raf);
     off.forEach((f) => f());
+    extend(false);
+    words.forEach((el) => el && (el.dataset.on = "false"));
   }
   return {
     go,

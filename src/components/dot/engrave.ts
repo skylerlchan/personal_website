@@ -133,24 +133,26 @@ export class Kit {
 
   constructor(readonly g: Gfx) {
     this.ids = ([] as number[]).concat(...Array.from({ length: MAX_BONES }, m4.id));
+    // Light is worked out at the corners, not in every pixel: the triangles are so small that nobody can tell. Which side we see (vK.w) is still asked in every pixel, or thin edges would smear.
     this.solidP = g.program(
       `
 layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=2) in vec4 aH;
-uniform mat4 uB[${MAX_BONES}],uVP,uL;out vec3 vP,vN;out vec4 vS;out vec2 vH;flat out int vM;
-void main(){mat4 b=uB[int(aH.z+.5)];vec4 p=b*vec4(aP,1.);vP=p.xyz;vN=mat3(b)*aN;vS=uL*p;vH=aH.xy;vM=int(aH.w+.5);gl_Position=uVP*p;}`,
+uniform mat4 uB[${MAX_BONES}],uVP,uL;uniform vec3 uEye,uKey,uRim;uniform float uAo;out vec3 vS,vE;out vec4 vK;out vec2 vH;flat out int vM;
+void main(){mat4 b=uB[int(aH.z+.5)];vec4 p=b*vec4(aP,1.);vS=(uL*p).xyz;vE=uEye-p.xyz;vH=aH.xy;vM=int(aH.w+.5);gl_Position=uVP*p;
+ vec3 N=normalize(mat3(b)*aN),E=normalize(vE);float f=dot(N,E);
+ vK=vec4(dot(N,uKey),uAo>0.?.65+.35*smoothstep(0.,1.,p.y/uAo):1.,smoothstep(.45,.95,1.-abs(f))*smoothstep(-.1,.6,dot(f<0.?-N:N,uRim)),f);}`,
       ENG +
         SHADOW +
         `
-in vec3 vP,vN;in vec4 vS;in vec2 vH;flat in int vM;out vec4 o;
-uniform vec3 uEye,uKey,uRim;uniform float uP,uPx,uFlow,uAo;
+in vec3 vS,vE;in vec4 vK;in vec2 vH;flat in int vM;out vec4 o;
+uniform float uP,uPx,uFlow;
 uniform vec4 uA[${MAX_MATS}],uQ[${MAX_MATS}],uU[${MAX_MATS}];uniform vec2 uV[${MAX_MATS}];uniform vec3 uD[${MAX_MATS}],uC[${MAX_MATS}];
 void main(){
- vec4 A=uA[vM],Q=uQ[vM];bool un=uU[vM].w>.5&&vH.y>.5;if(un)A.zw=uV[vM];vec3 N=normalize(vN),E=uEye-vP;float D=length(E);E/=D;if(dot(N,E)<0.)N=-N;
- float k=dot(N,uKey),sh=Q.z>0.&&uTx>0.?shadow(vS,max(k,0.)):1.,s=mix(1.,sh,Q.z);
- float ao=uAo>0.?.65+.35*smoothstep(0.,1.,vP.y/uAo):1.;
- float t=mix(A.z,A.w,smoothstep(A.x,A.y,min(k,k*s*ao)))*mix(1.-.6*Q.z,1.,sh);
- float fr=1.-max(dot(N,E),0.);t=min(1.,t+Q.x*smoothstep(.45,.95,fr)*smoothstep(-.1,.6,dot(N,uRim)));
- float g=mix(D/uPx,gr(vH.x),Q.w>.5?.8:.5);
+ vec4 A=uA[vM],Q=uQ[vM];bool un=uU[vM].w>.5&&vH.y>.5;if(un)A.zw=uV[vM];
+ float k=vK.w<0.?-vK.x:vK.x,sh=Q.z>0.&&uTx>0.&&(k>A.x||A.z>0.)?shadow(vec4(vS,1.),max(k,0.)):1.,s=mix(1.,sh,Q.z);
+ float t=mix(A.z,A.w,smoothstep(A.x,A.y,min(k,k*s*vK.y)))*mix(1.-.6*Q.z,1.,sh);
+ t=min(1.,t+Q.x*vK.z);
+ float g=mix(length(vE)/uPx,gr(vH.x),Q.w>.5?.8:.5);
  vec3 c=un?uU[vM].rgb:uC[vM];
  o=vec4(mix(uD[vM],c,eng(vH.x+(Q.w>.5?uFlow:0.),g,t,uP*Q.y)),1.);
 }`,

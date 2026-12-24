@@ -4,14 +4,13 @@ import { useCallback, useEffect, useState } from "react";
 import AskDrawer from "@/components/AskDrawer";
 
 /**
- * The frame every page sits in: a thin header, and the model in a drawer on
- * the right.
+ * The frame every page sits in: a button, and behind it the model in a drawer
+ * on the right.
  *
  * The chat used to be the whole home page. It is a side panel now, which is
  * the right relationship: the site is the work, and the model is a way to
  * interrogate it. Opening the drawer never navigates, so you keep your place.
  */
-
 
 export default function Shell({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);

@@ -3,6 +3,7 @@ import { Geo, roundRect } from "../geo";
 import type { Gfx, Mesh, Prog } from "../gl";
 import { clamp, m4, mix, ss, TAU, v3, type M4, type V2, type V3 } from "../math";
 import { RIM, World, type Env, type Portal, type View } from "../world";
+import { wind } from "./wind";
 
 /**
  * The street, in metres. Traffic runs along +x. The road edge of the kerb is
@@ -132,7 +133,10 @@ function car(o: Geo, m: Make, b: number) {
   const xc = (x0 + x1) / 2;
   const hx = (x1 - x0) / 2;
   const arch = m.r + 0.075;
-  const low = (x: number) => [0, m.wb].reduce((y, c) => (Math.abs(x - c) < arch ? Math.max(y, m.r + Math.sqrt(arch * arch - (x - c) ** 2)) : y), m.sill);
+  const low = (x: number) => {
+    const d = Math.min(Math.abs(x), Math.abs(x - m.wb)); // from the nearer axle
+    return d < arch ? Math.max(m.sill, m.r + Math.sqrt(arch * arch - d * d)) : m.sill;
+  };
   // The body: its outline from above, lifted from the sill to the edge of the bonnet, then drawn in over the top.
   const flank = [-0.95, -0.85, -0.72, 0, 0.12, 0.85, 0.95];
   for (const c of [0, m.wb]) for (let i = 0; i <= 12; i++) flank.push((c + arch * 1.001 * Math.cos((Math.PI * i) / 12) - xc) / hx);
@@ -154,11 +158,12 @@ function car(o: Geo, m: Make, b: number) {
     const e = 0.02;
     for (let j = 0; j <= ny; j++)
       for (let i = 0; i <= nx; i++) {
-        const [s, t] = [i / nx, j / ny];
+        const s = i / nx;
+        const t = j / ny;
         const p = f(s, t);
-        let n = v3.norm(v3.cross(v3.sub(f(s + e, t), f(s - e, t)), v3.sub(f(s, t + e), f(s, t - e))));
-        if (v3.dot(n, [p[0] - xc, p[1] - 0.6, p[2]]) < 0) n = v3.mul(n, -1);
-        o.v.push(...v3.add(p, v3.mul(n, 0.014)), ...n, p[1], s, b, mat);
+        const [x, y, z] = v3.norm(v3.cross(v3.sub(f(s + e, t), f(s - e, t)), v3.sub(f(s, t + e), f(s, t - e))));
+        const k = x * (p[0] - xc) + y * (p[1] - 0.6) + z * p[2] < 0 ? -1 : 1;
+        o.v.push(p[0] + x * k * 0.014, p[1] + y * k * 0.014, p[2] + z * k * 0.014, x * k, y * k, z * k, p[1], s, b, mat);
         o.n++;
       }
     for (let j = 0; j < ny; j++)
@@ -272,31 +277,32 @@ type Drive = (t: number) => [x: number, z: number, yaw: number, curve: number, g
 function pullOut(k1: number, k2: number) {
   const ease = 0.7;
   const ds = 0.01;
-  const run = (s1: number) => {
-    const R: [number, number, number, number][] = [];
+  /** Drive it, turning the wheel from s1 on: how far to the side that leads. Rows are kept only if there is somewhere to put them. */
+  const run = (s1: number, R?: [number, number, number, number][]) => {
     let [x, z, th, s, end] = [0, 0, 0, 0, -1];
-    while (R.length < 3000) {
+    for (let i = 0; i < 3000; i++) {
       if (end < 0 && s > s1 + ease && th > (-k2 * ease) / 2) end = s;
       const k = end < 0 ? Math.min(k2, -k1 + ((k1 + k2) * Math.max(0, s - s1)) / ease) : k2 * (1 - (s - end) / ease);
       if (end >= 0 && k <= 0) break;
-      R.push([x, z, th, k]);
+      R?.push([x, z, th, k]);
       const h = th + (k * ds) / 2;
       x += Math.cos(h) * ds;
       z += Math.sin(h) * ds;
       th += k * ds;
       s += ds;
     }
-    R.push([x, z, 0, 0]);
-    return R;
+    R?.push([x, z, 0, 0]);
+    return -z;
   };
   let [a, b] = [0, 6];
   for (let i = 0; i < 9; i++) {
     const s = (a + b) / 2;
-    const R = run(s);
-    if (-R[R.length - 1][1] < ASIDE) a = s;
+    if (run(s) < ASIDE) a = s;
     else b = s;
   }
-  return run(a);
+  const rows: [number, number, number, number][] = [];
+  run(a, rows);
+  return rows;
 }
 /** Distance covered, 0 to 1, at time p, 0 to 1: pull away evenly over the first r of the time, brake evenly over the last. */
 const glide = (p: number, r: number) => {
@@ -424,7 +430,11 @@ class Town {
   wall(o: V3, x: V3, y: V3, bay: number, bone: number, top = 1) {
     const n = v3.norm(v3.cross(x, y));
     const [w, h] = [v3.len(x), v3.len(y)];
-    for (const [a, b] of [[0, 0], [1, 0], [0, 1], [1, 1]]) this.v.push(...v3.add(o, v3.add(v3.mul(x, b ? 0.5 + (a - 0.5) * top : a), v3.mul(y, b))), ...n, a * w, b * h, w, h, bay, bone);
+    for (let b = 0; b < 2; b++)
+      for (let a = 0; a < 2; a++) {
+        const k = b ? 0.5 + (a - 0.5) * top : a;
+        this.v.push(o[0] + x[0] * k + y[0] * b, o[1] + x[1] * k + y[1] * b, o[2] + x[2] * k + y[2] * b, n[0], n[1], n[2], a * w, b * h, w, h, bay, bone);
+      }
     this.i.push(this.n, this.n + 1, this.n + 2, this.n + 2, this.n + 1, this.n + 3);
     this.n += 4;
   }
@@ -549,9 +559,11 @@ export class Curb extends World {
   private townEnds: number[] = [];
   private carCount = 0;
   private townCount = 0;
-  private carBones: number[] = [];
-  private signalBones: number[] = [];
-  private streetBones: number[] = [];
+  // One matrix for each part, and no more: every one of them goes to the card with every draw call.
+  private carBones = new Float32Array(0);
+  private signalBones = new Float32Array(16);
+  private streetBones = new Float32Array(16 * 6);
+  private still = new Float32Array(m4.id());
   private townBones = new Float32Array(16 * SKYLINE.length);
   private towers: { at: V3; size: number; foot: number }[] = [];
   /** Where the line runs: points, normals, half widths, half heights, length so far. It lands at step `land`, can turn over from a to b, and from `lap` on it lies on its own ring. */
@@ -582,7 +594,8 @@ export class Curb extends World {
       behind(SUV, -g2 - 16.2),
     ];
     const s = new Geo();
-    s.sheet([-34, 0, 3], [52, 0, 0], [0, 0, -9.5], 0, M.ground, [1, 1.4]);
+    // The ground, up to the kerb: in front of that nothing throws a shadow, and it is not seen without one.
+    s.sheet([-34, 0, 11 / 7], [52, 0, 0], [0, 0, -6.5 - 11 / 7], 0, M.ground, [1, 1.4]);
     for (let x = -32.5; x < 5; x += 4.6) s.sheet([x, 0.01, -5.75], [2.3, 0, 0], [0, 0, -0.26], 0, M.ink);
     for (const z of ZEBRA) s.sheet([CORNER, 0.01, z], [2.9, 0, 0], [0, 0, -STRIPE], 1, M.ink);
     // The two arms, each a stem across the lane and a hook at its end that turns toward the other.
@@ -662,7 +675,7 @@ void main(){
     this.reach = phone ? 13 : 19;
     this.mats = this.k.pack([...paper(this.bg), { ...line(this.lineOut, this.lineIn), lo: 0.82 }, line(this.lineIn), { ...line(this.lineOut), lo: 0.82 }]);
     this.lamp = m4.pt(this.St, this.seen(lamp[0], lamp[1], k));
-    this.signalBones = m4.all(this.Si, m4.T(...this.lamp), m4.S(this.hole / LAMP)).concat(this.k.ids.slice(16));
+    this.signalBones.set(m4.all(this.Si, m4.T(...this.lamp), m4.S(this.hole / LAMP)));
 
     // The skyline is composed on the screen, clear of the signal, and stands far behind the street with its
     // feet along the far side of the road. Where the road leaves a tower no room, it and those beyond it go.
@@ -712,9 +725,10 @@ void main(){
         return o.i.length;
       });
       this.g.free(this.cars);
-      this.cars = o.mesh(this.g);
+      this.cars = wind(o).mesh(this.g);
     }
     this.carCount = this.carEnds[n - 1];
+    this.carBones = new Float32Array(16 * 4 * n);
   }
 
   /** The middle of the kerb at x, seen at rest. */
@@ -804,7 +818,8 @@ void main(){
     // A phone has no room for the crossing: it waits beyond the edge and is only seen from farther off, on the way in.
     let on = 0;
     while (this.g.phone && on < 9 && this.shot([CORNER + on, 0, ZEBRA[0]])[0] < this.g.W + 6) on += 0.2;
-    this.streetBones = m4.id().concat(m4.T(on, 0, 0), this.k.ids.slice(32));
+    this.streetBones.set(m4.id());
+    this.streetBones.set(m4.T(on, 0, 0), 16);
 
     const put = (ph: number, ro: number, half: number, k: number, face: (p: V3) => V3, thick: number) => {
       const w = (half * k) / px;
@@ -856,22 +871,30 @@ void main(){
   private skin(o: Geo, i: number, j: number, turn: number, mat = M.line) {
     const { P, U, W, T, S } = this.way;
     const from = o.n;
-    const [co, si] = [Math.cos(turn), Math.sin(turn)];
+    const co = Math.cos(turn);
+    const si = Math.sin(turn);
     const rings: V3[][] = [];
     for (let q = i; q <= j; q++) {
       const t = v3.norm(v3.sub(P[Math.min(P.length - 1, q + 1)], P[Math.max(0, q - 1)]));
       const u = v3.norm(v3.sub(U[q], v3.mul(t, v3.dot(U[q], t))));
       const s = v3.cross(t, u);
-      rings.push(BAR.map(([a, b]) => v3.add(P[q], v3.add(v3.mul(s, a * W[q] * co - b * T[q] * si), v3.mul(u, a * W[q] * si + b * T[q] * co)))));
+      const p = P[q];
+      rings.push(
+        BAR.map((c): V3 => {
+          const a = c[0] * W[q];
+          const b = c[1] * T[q];
+          const x = a * co - b * si;
+          const y = a * si + b * co;
+          return [p[0] + s[0] * x + u[0] * y, p[1] + s[1] * x + u[1] * y, p[2] + s[2] * x + u[2] * y];
+        }),
+      );
     }
     const tri = o.i.length;
     o.loft(rings, 0, mat);
     // A triangle takes its ink from its last corner, so one column of points inks one facet along the whole line.
-    const column = (e: number) => (o.i[tri + 1] === o.i[tri] + 1 ? e : e + 1);
-    for (let q = from; q < o.n; q++) {
-      o.v[q * 10 + 6] += S[i];
-      if (mat !== M.ring && EDGES.some((e) => column(e) === (q - from) % (BAR.length + 1))) o.v[q * 10 + 9] = M.light;
-    }
+    const flip = o.i[tri + 1] === o.i[tri] + 1 ? 0 : 1;
+    for (let q = from; q < o.n; q++) o.v[q * 10 + 6] += S[i];
+    if (mat !== M.ring) for (const e of EDGES) for (let q = from + e + flip; q < o.n; q += BAR.length + 1) o.v[q * 10 + 9] = M.light;
   }
 
   /**
@@ -931,13 +954,13 @@ void main(){
     this.laid = arrive >= 0.94 ? P.length : S.findIndex((s) => s >= tip);
     const late = Math.max(0, S[a] + 1 - tip);
     const roll = (-late * late) / (late + 1.5);
-    this.carBones = this.fleet.flatMap(({ m }, i) => {
+    this.fleet.slice(0, this.carBones.length / 64).forEach(({ m }, i) => {
       const s = this.state(i, c);
       if (i > CAB + 1) {
         s[0] += roll;
         s[4] = roll;
       }
-      return bones(m, s).flat();
+      bones(m, s).forEach((b, j) => this.carBones.set(b, (i * 4 + j) * 16));
     });
     // The space is seen to be free at the first look after a car has gone, and taken at the first after the next has
     // come. Until the look after that the kerb rolls over along it, and as the roll goes by an arm comes out or goes home.
@@ -951,7 +974,8 @@ void main(){
       const q = (1 - (1 - out) ** 3) * (z + turn);
       const stem = Math.min(1, q / z);
       const hook = Math.max(0, q - z) / turn;
-      this.streetBones.splice(32 + 32 * i, 32, ...m4.mul(m4.T(x, 0, 0), m4.S(1, 1, stem)), ...m4.mul(m4.T(x, 0, -z), m4.S(hook, 1, Math.sign(hook))));
+      this.streetBones.set(m4.mul(m4.T(x, 0, 0), m4.S(1, 1, stem)), 32 + 32 * i);
+      this.streetBones.set(m4.mul(m4.T(x, 0, -z), m4.S(hook, 1, Math.sign(hook))), 48 + 32 * i);
     });
     // The town shoots up along it, from the left toward the signal.
     const n = this.towers.length;
@@ -964,8 +988,12 @@ void main(){
   shade(s: Shadow) {
     const { a, b } = this.way;
     const cars = { m: this.cars, bones: this.carBones, count: this.carCount };
-    const kerb = { m: this.twist!, bones: this.k.ids, count: clamp(this.laid - a, 0, b - a) * FACETS };
+    const kerb = { m: this.twist!, bones: this.still, count: clamp(this.laid - a, 0, b - a) * FACETS };
+    const { gl } = this.g;
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.FRONT);
     this.k.shade(s, [cars, kerb], this.key, [this.g.phone ? -1 : -7, 0, -2], this.reach);
+    gl.disable(gl.CULL_FACE);
   }
   portal(): Portal {
     return { p: this.lamp, r: this.hole };
@@ -973,23 +1001,15 @@ void main(){
 
   draw(v: View) {
     const { g, k } = this;
-    const o = { ...this.scene(v), bones: k.ids, key: this.key, mats: this.mats, pitch: g.pitch(3.4), shadow: v.shadow, flow: this.flow };
-    g.use(this.townP, {
-      uB: this.townBones,
-      uG: ([] as number[]).concat(...this.towers.map((w) => [w.foot, w.at[1] - w.foot])),
-      uVP: o.vp, uKey: this.key, uT: this.time, uP: g.pitch(4.2), uE: 1.2 * g.dpr, uN: g.phone ? 1 : 0.62, uInk: INK, uPaper: CREAM,
-    });
-    g.draw(this.town, 0, this.townCount);
-    k.solid(this.street, { ...o, bones: this.streetBones });
-
-    // An outline only where a car ends: a grown copy of it in ink, set back behind the whole of it. Behind
-    // that a larger one in the colour of the paper keeps it clear of everything else.
+    const { gl } = g;
+    const o = { ...this.scene(v), bones: this.still, key: this.key, mats: this.mats, pitch: g.pitch(3.4), shadow: v.shadow, flow: this.flow };
     const D = v3.len(v3.sub(o.eye, [0, 0, -2]));
     const metres = (m: number) => back(o.vp, (2 * m * this.near) / (D * D));
-    const c = { ...o, bones: this.carBones, count: this.carCount };
-    k.halo(this.cars, { ...c, vp: metres(2) }, 3.2 * g.dpr, CREAM);
-    k.halo(this.cars, { ...c, vp: metres(1.2) }, 1.3 * g.dpr, INK);
-    k.solid(this.cars, c);
+
+    // From front to back: what is hidden is then never shaded. So everything comes before the clean gap around it.
+    const h = { ...o, bones: this.signalBones, shadow: null };
+    k.solid(this.signal, h);
+    k.halo(this.signal, { ...h, vp: metres(2) }, 3.5 * g.dpr, CREAM);
 
     // The line, as far as it has been laid: in the air, up to the space, along it, and on to the lamp. It is
     // kept clear of the cars, but not of itself where it closes its ring.
@@ -1002,12 +1022,28 @@ void main(){
     ] as const;
     const run = (first: number, from: number, to: number) => ({ first: first * FACETS, count: Math.max(0, Math.min(this.laid, to) - from) * FACETS });
     const gap = { ...o, vp: metres(0.15) };
+    gl.cullFace(gl.FRONT);
+    for (const [m, first, from, to] of pieces) {
+      k.solid(m, { ...o, ...run(first, from, to) });
+      gl.enable(gl.CULL_FACE); // but for the first piece: from outside the window we look into its open end
+    }
     for (const [m, first, from, to] of pieces.slice(1)) k.halo(m, { ...gap, ...run(first, from, Math.min(to, lap)) }, 2.2 * g.dpr, CREAM);
-    for (const [m, first, from, to] of pieces) k.solid(m, { ...o, ...run(first, from, to) });
 
-    const h = { ...o, bones: this.signalBones, shadow: null };
-    k.halo(this.signal, { ...h, vp: metres(2) }, 3.5 * g.dpr, CREAM);
-    k.solid(this.signal, h);
+    // An outline only where a car ends: a grown copy of it in ink, set back behind the whole of it. Behind
+    // that a larger one in the colour of the paper keeps it clear of everything else.
+    const c = { ...o, bones: this.carBones, count: this.carCount };
+    k.solid(this.cars, c);
+    k.halo(this.cars, { ...c, vp: metres(1.2) }, 1.3 * g.dpr, INK);
+    k.halo(this.cars, { ...c, vp: metres(2) }, 3.2 * g.dpr, CREAM);
+    gl.disable(gl.CULL_FACE);
+
+    k.solid(this.street, { ...o, bones: this.streetBones });
+    g.use(this.townP, {
+      uB: this.townBones,
+      uG: ([] as number[]).concat(...this.towers.map((w) => [w.foot, w.at[1] - w.foot])),
+      uVP: o.vp, uKey: this.key, uT: this.time, uP: g.pitch(4.2), uE: 1.2 * g.dpr, uN: g.phone ? 1 : 0.62, uInk: INK, uPaper: CREAM,
+    });
+    g.draw(this.town, 0, this.townCount);
   }
 }
 

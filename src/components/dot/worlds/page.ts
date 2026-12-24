@@ -92,6 +92,7 @@ export class Page extends World {
         joined([{ pts: PEN.k.map(at), r: () => pw, lam: (t) => mix(0.92, 0.81, t) }, flourish(sweep, r, f, pw, 0.81, u)], f),
       ],
       f,
+      em,
     );
   }
 

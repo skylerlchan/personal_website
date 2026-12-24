@@ -139,7 +139,7 @@ const CODE = [
   "  aaa",
   "aa",
 ];
-/** Words in a row of code, at most; one more part is its line number. */
+/** Words in a row of code, at most. */
 const WORDS = 5;
 type Word = { x: number; w: number; mat: number };
 const tokens = (s: string, p: Plan): Word[] =>
@@ -164,46 +164,58 @@ const patch = (o: Geo, q: V2[], z: number, part: number, mat: number, dir: V2 = 
   }
   for (let e = 2; e < q.length; e++) o.i.push(n, n + e - 1, n + e);
 };
-/** A bar standing on the face: walls, a bevel, a flat top. Its middle is at x. */
-const chip = (o: Geo, x: number, w: number, h: number, d: number, part: number, side: number, top: number) => {
+/** A bar standing on the face: walls, a bevel, a flat top. Its middle is at x, its own left end at `from`. */
+const chip = (o: Geo, x: number, w: number, h: number, d: number, part: number, side: number, top: number, from = 0) => {
   const b = 0.005;
   const r = Math.min(w, h) * 0.3;
   const at = (k: number, z: number) => roundRect(w - 2 * k, h - 2 * k, r - k, 3).map(([a, c]): V3 => [x + a, c, z]);
   const lid = at(b, d);
   o.loft([at(0, 0), at(0, d - b), lid], part, side, [1]);
-  patch(o, lid.map(([a, c]): V2 => [a, c]), d, part, top, [0.7, 0.7]);
+  patch(o, lid.map(([a, c]): V2 => [a, c]), d, part, top, [0.7, 0.7], [0, 0, 1], -from);
 };
 
-/** The slab: a plate with two openings, the slot and a well for the code, and three window buttons. */
-function machine(g: Gfx, p: Plan): Mesh {
+/** A run of triangles: where it starts and where it ends. */
+type Run = [from: number, to: number];
+
+/** The slab: a plate with two openings, the slot and a well for the code, and three window buttons. It fills the screen in two plain colours, so those are told apart: they can be laid down without any engraving. */
+function machine(g: Gfx, p: Plan): { m: Mesh; cream: Run; ink: Run; caret: Run } {
   const o = new Geo();
   const rim = roundRect(p.w, p.h, CORNER, 14);
   const { pts, tri } = triangulate([rim, opening(p.slot), opening(p.code)]);
   for (let i = 0; i < tri.length; i += 3) patch(o, [pts[tri[i]], pts[tri[i + 1]], pts[tri[i + 2]]], 0, B.slab, M.cream);
+  // Its sides would be ink on ink, so they are left out. Only the right edge at the back catches the light, which shows how thick it is.
+  const lit = (x: number) => 0.04 * clamp(1 + (x - p.w / 2) / CORNER);
+  o.loft([1, 0].map((k) => rim.map(([x, y]): V3 => [x, y, k * lit(x) - THICK])), B.slab, M.cream);
+  const a = o.i.length;
   // The floor of the well goes on under the face, so one never sees past it.
   patch(o, opening(p.code, 0.06), -WELL, B.slab, M.ink);
   // Rows scroll away under an ink edge along the top of it, not into the cream of the title bar.
   patch(o, rect(p.code.x0 + NOOK, p.brim, p.code.x1 - NOOK, p.code.y1), 0, B.slab, M.ink);
-  // Its sides would be ink on ink, so they are left out. Only the right edge at the back catches the light, which shows how thick it is.
-  const lit = (x: number) => 0.04 * clamp(1 + (x - p.w / 2) / CORNER);
-  o.loft([1, 0].map((k) => rim.map(([x, y]): V3 => [x, y, k * lit(x) - THICK])), B.slab, M.cream);
   for (const [x, y] of p.keys) patch(o, circle(x, y, KEY + RING, 120), 0.002, B.face, M.ink);
+  const b = o.i.length;
   chip(o, 0, 0.02, ROW * 1.15, 0.1, B.caret, M.caret, M.caret);
-  return o.mesh(g);
+  return { m: o.mesh(g), cream: [0, a], ink: [a, b], caret: [b, o.i.length] };
 }
 
-/** Rows of code as raised bars, five rows to a mesh. A bar's own origin is its left end, so it can be drawn out from there. */
-function writing(g: Gfx, rows: Word[][]): Mesh[] {
-  const out: Mesh[] = [];
-  for (let i = 0; i < rows.length; i += 5) {
-    const o = new Geo();
-    rows.slice(i, i + 5).forEach((r, k) => {
-      r.forEach(({ w, mat }, j) => chip(o, w / 2, w, BAR, RISE, k * (WORDS + 1) + j, M.dim, mat));
-      patch(o, circle(0, 0, 0.0085, 14), 0.004, k * (WORDS + 1) + WORDS, M.cream);
-    });
-    out.push(o.mesh(g));
-  }
-  return out;
+/**
+ * The rows of code as raised bars, all in one mesh, and a bone to a row. Every
+ * word is in there twice: the second time its own origin is its left end and it
+ * hangs on the last bone, so it can be drawn out from there as it is written.
+ */
+function writing(g: Gfx, p: Plan, rows: Word[][]) {
+  const o = new Geo();
+  const run = (fn: () => void): Run => {
+    const from = o.i.length;
+    fn();
+    return [from, o.i.length];
+  };
+  const lines = rows.map((r, k) => {
+    const [from] = run(() => patch(o, circle(p.code.x0 + 0.042 - p.x0, 0, 0.0085, 14), 0.004, k, M.cream));
+    return { from, words: r.map(({ x, w, mat }) => run(() => chip(o, x + w / 2, w, BAR, RISE, k, M.dim, mat, x))) };
+  });
+  const all = o.i.length;
+  const fresh = rows.map((r) => r.map(({ w, mat }) => run(() => chip(o, w / 2, w, BAR, RISE, rows.length, M.dim, mat))));
+  return { m: o.mesh(g), lines, fresh, all };
 }
 
 /** The part of a convex outline between two uprights. */
@@ -410,8 +422,6 @@ const WINGS = [-1, 1].flatMap((d, w) =>
 );
 /** Paper left bare along a fold. */
 const CREASE = 0.0016;
-/** A run of triangles: where it starts and where it ends. */
-type Run = [from: number, to: number];
 /** A page's moving shapes, and the runs of vertices they lie in. */
 type Cast = { runs: [first: number, n: number][]; parts: { from: number; n: number; at: V2; go: Act["go"] }[] };
 
@@ -489,7 +499,7 @@ const SHEETS: [lift: number, wider: number, mat: number, under: number][] = [
 /** Vertices to a station, and indices from one station to the next. */
 const RUNG = SHEETS.length * 2;
 const SPAN = SHEETS.length * 6;
-const ribbon = (K: Bead[]) => {
+const ribbon = (K: Bead[], held: number) => {
   const o = new Geo();
   let run = 0;
   K.forEach((b, i) => {
@@ -500,7 +510,7 @@ const ribbon = (K: Bead[]) => {
     for (const [lift, wider, mat, under] of SHEETS)
       for (const d of [-1, 1]) {
         const at = v3.add(b.p, v3.add(v3.mul(u, lift), v3.mul(side, d * (b.w + Math.min(wider, b.w * 0.4)))));
-        o.v.push(...at, ...v3.mul(u, under ? -1 : 1), run, under, 0, mat);
+        o.v.push(...at, ...v3.mul(u, under ? -1 : 1), run, under, i < held ? 0 : 1, mat);
         o.n++;
         if (i && d > 0) o.i.push(o.n - 2 - RUNG, o.n - 1 - RUNG, o.n - 2, o.n - 2, o.n - 1 - RUNG, o.n - 1);
       }
@@ -524,18 +534,21 @@ export class Editor extends World {
   /** When the page folds again, seconds into a round. On a phone it covers the code, so it is out for a shorter time. */
   private fold = 0;
   private mats!: Packed;
-  private slab: Mesh | null = null;
+  private slab: ReturnType<typeof machine> | null = null;
   private lid: Mesh | null = null;
   private shaft: Mesh | null = null;
-  private code: Mesh[] = [];
+  private code: ReturnType<typeof writing> | null = null;
+  /** The word being written: its row, its place in it, and whether anything of it shows. */
+  private pen = { row: 0, word: 0, down: false };
   private rows: Word[][] = [];
   private web: ReturnType<typeof web>;
 
   private lead: Mesh | null = null;
-  /** The line's vertices as laid and as bent now, and how firmly the slab holds it at each station. */
+  /** Of its free part: the vertices as laid and as bent now, and how firmly the slab holds it at each station. The rest lies on the slab and just goes with it. */
   private laid = new Float32Array(0);
   private bent = new Float32Array(0);
   private hold = new Float32Array(0);
+  private bLead = bones(2);
   /** Where it lies on the slab, how many stations it has before that, and how many are out. */
   private track: Bead[] = [];
   private before = 0;
@@ -543,7 +556,7 @@ export class Editor extends World {
 
   private S: M4 = m4.id();
   private bSlab = bones(3);
-  private bCode: Float32Array[] = [];
+  private bCode = bones(0);
   private bWeb = bones(PAGES.length + 2 * STRIPS);
   private bShaft = bones(1);
   /** The resting eye, the point where the pages run together, and how far below that line they hang. Slab space. */
@@ -616,11 +629,11 @@ export class Editor extends World {
       { ...MAT.pale, lo: 0.36, rim: 0 }, // never all dark, or a wing that turns away would be gone
       { ...MAT.pale, from: DARK, full: 0.9, rim: 0 },
     ]);
-    for (const m of [this.slab, this.lid, this.shaft, ...this.code]) g.free(m);
+    for (const m of [this.slab?.m, this.lid, this.shaft, this.code?.m]) g.free(m);
     this.slab = machine(g, p);
     this.rows = CODE.slice(0, p.rows).map((s) => tokens(s, p));
-    this.code = writing(g, this.rows);
-    this.bCode = this.code.map(() => bones(5 * (WORDS + 1)));
+    this.code = writing(g, p, this.rows);
+    this.bCode = bones(this.rows.length + 1);
     const lid = new Geo();
     patch(lid, opening(p.slot, 0.003), 0, 0, M.ink);
     this.lid = lid.mesh(g);
@@ -718,12 +731,13 @@ export class Editor extends World {
       .slice(0, -1)
       .map((q): Bead => ({ p: [q[0], q[1], q[2]], u: [q[3], q[4], q[5]], w: q[6] }));
     const all = [...free, ...on.map((b): Bead => ({ ...b, p: m4.pt(REST, b.p), u: m4.dir(REST, b.u) }))];
-    const o = ribbon(all);
+    const o = ribbon(all, free.length);
     this.track = on;
     this.before = free.length;
-    this.laid = Float32Array.from(o.v);
-    this.bent = Float32Array.from(o.v);
-    this.hold = Float32Array.from(all, (_, i) => ss(free.length * 0.4, free.length, i));
+    this.laid = Float32Array.from(o.v.slice(0, free.length * RUNG * 10));
+    this.bent = this.laid.slice();
+    this.hold = Float32Array.from(free, (_, i) => ss(free.length * 0.4, free.length, i));
+    put(this.bLead, 0, m4.id());
     this.g.free(this.lead);
     this.lead = o.mesh(this.g, true);
   }
@@ -738,6 +752,7 @@ export class Editor extends World {
           v[k + 3 + r] = mix(q[k + 3 + r], D[r] * q[k + 3] + D[4 + r] * q[k + 4] + D[8 + r] * q[k + 5], hold[i]);
         }
     this.g.refill(this.lead!, v);
+    this.bLead.set(D, 16);
   }
 
   /** Place k in the file of pages, in slab space. While the thing is still a picture they all lie in the slot. */
@@ -812,19 +827,15 @@ export class Editor extends World {
     const head = this.track[Math.floor(this.rungs) - this.before].p;
     const riding = head[1] === this.track[0].p[1] && head[0] > cx;
     put(this.bSlab, B.caret, S, riding ? head[0] : cx, p.row, riding ? Math.max(floor, head[2] * thick) : floor + 0.03 * Math.sin(Math.PI * wrap), 1, 1, mix(0.3, 1, thick));
+    this.pen = { row: r % N, word: j, down: f > 0 };
     for (let i = 0; i < N; i++) {
       const k = mod(r - i, N);
       const y = p.row + (k + shift) * ROW;
-      const o = this.bCode[Math.floor(i / 5)];
-      const at = (i % 5) * (WORDS + 1);
       // Rows that have run up under the title bar must not come through it, nor out beyond it.
-      const hide = y > p.code.y1 + BAR;
+      const on = y > p.code.y1 + BAR ? 0 : 1;
       const up = Math.min(this.risen(y), y > p.code.y1 - BAR ? 1.5 : 9);
-      rows[i].forEach((w, c) => {
-        const grown = hide ? 0 : k ? 1 : c < j ? 1 : c === j ? clamp(f * 1.15) : 0;
-        put(o, at + c, S, p.x0 + w.x, y, floor, Math.max(grown, 1e-3), grown ? 1 : 0, grown ? up : 0);
-      });
-      put(o, at + WORDS, S, p.code.x0 + 0.042, y, floor, hide ? 0 : 1, hide ? 0 : 1, 1);
+      put(this.bCode, i, S, p.x0, y, floor, on, on, on * up);
+      if (!k) put(this.bCode, N, S, p.x0 + w.x, y, floor, Math.max(clamp(f * 1.15), 1e-3), 1, up);
     }
   }
 
@@ -946,14 +957,25 @@ export class Editor extends World {
     const { gl } = g;
     const o = { ...this.scene(v), key: LIGHT, mats: this.mats, pitch: g.pitch(3.4), flow: this.flow };
     const slab = { ...o, bones: this.bSlab };
-    k.solid(this.slab!, slab);
-    this.code.forEach((m, i) => k.solid(m, { ...o, bones: this.bCode[i] }));
-    k.solid(this.lead!, { ...o, bones: k.ids, count: Math.floor(this.rungs) * SPAN });
+    const { m: plate, cream, ink, caret } = this.slab!;
+    const part = ([a, b]: Run) => ({ first: a, count: b - a });
+    // An outline of no width is a plain colour: that is all most of the picture is.
+    k.halo(plate, { ...slab, ...part(cream) }, 0, CREAM, 0);
+    k.halo(plate, { ...slab, ...part(ink) }, 0, INK, 0);
+    k.solid(plate, { ...slab, ...part(caret) });
+    // The code: up to the word being written, that word, and on from the next row.
+    const { m: text, lines, fresh, all } = this.code!;
+    const { row, word, down } = this.pen;
+    const code = { ...o, bones: this.bCode };
+    k.solid(text, { ...code, count: lines[row].words[word][0] });
+    if (down) k.solid(text, { ...code, ...part(fresh[row][word]) });
+    if (row + 1 < lines.length) k.solid(text, { ...code, ...part([lines[row + 1].from, all]) });
+    k.solid(this.lead!, { ...o, bones: this.bLead, count: Math.floor(this.rungs) * SPAN });
     const page = { ...o, bones: this.bWeb };
     const { m, middles, wings } = this.web;
     const N = PAGES.length;
     const outline = (first: number, n: number, w: number) => k.halo(m, { ...page, first: first * BACK, count: n * BACK }, w * g.dpr, INK);
-    const print = ([a, b]: Run) => k.solid(m, { ...page, first: a, count: b - a });
+    const print = (run: Run) => k.solid(m, { ...page, ...part(run) });
     for (const i of this.loose) {
       outline(i, 1, 3);
       if (i !== this.out) continue;

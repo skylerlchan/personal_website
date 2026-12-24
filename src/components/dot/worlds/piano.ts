@@ -3,6 +3,7 @@ import { Geo, triangulate } from "../geo";
 import type { Gfx, Mesh, Prog } from "../gl";
 import { clamp, m4, mix, relax, spline, ss, TAU, v3, type M4, type V2, type V3 } from "../math";
 import { RIM, World, type Env, type Knot, type Laid, type Portal, type View } from "../world";
+import { wind } from "./wind";
 
 // Piano space, in metres: x toward the treble, y up, z toward the player. The white keys end at z = 0.
 
@@ -300,17 +301,20 @@ function string(i: number): [V2, V2] {
   ];
 }
 
-/** Everything that stands still or moves with a bone. */
-function body(g: Gfx): Mesh {
+/** Everything that stands still or moves with a bone. The first `solid` indices only need the side that faces us. */
+function body(g: Gfx): Mesh & { solid: number } {
   const o = new Geo();
   const sideways = m4.Y(Math.PI / 2);
 
   // The case: outer wall, a lit line along its edge, inner wall, sounding board.
-  sweep(o, [[0, LOW], [0, RIM_Y - 0.006], [-0.006, RIM_Y], [-TRIM, RIM_Y], [-WALL, RIM_Y], [-WALL, 0.83]], shell(), B.body, [M.lacquer, M.edge, M.edge, M.lacquer, M.ink], false);
+  sweep(o, [[0, LOW], [0, RIM_Y - 0.006], [-0.006, RIM_Y], [-TRIM, RIM_Y], [-WALL, RIM_Y], [-WALL, LOW]], shell(), B.body, [M.lacquer, M.edge, M.edge, M.lacquer, M.ink], false);
   face(o, plan(0.42, -WALL + 0.004), (p) => [p[0], 0.845, p[1]], [0, 1, 0], B.body, M.ink, [1, 0]);
 
   // The iron frame: a flange that follows the case, pierced by round holes, and struts between the choirs of strings.
+  const flange = o.v.length;
   sweep(o, [[-0.185, 0.862], [-0.185, 0.882], [-0.066, 0.888], [-0.066, 0.87]], around(plan(0.42)), B.body, M.plate, false);
+  // Its profile runs the other way round: turn it to face up.
+  for (let k = flange; k < o.v.length; k += VERTS) for (let c = 3; c < 6; c++) o.v[k + c] *= -1;
   const side = spline(BENT, 8);
   let run = 0;
   for (let i = 1; i < side.length - 1; i++) {
@@ -370,10 +374,10 @@ function body(g: Gfx): Mesh {
   const upright = (y: number): Rail => ({ o: [0, y, 0], a: [1, 0, 0], b: [0, 0, 1] });
   sweep(o, [[-0.014, -0.012], [0.014, -0.012], [0.014, 0.012], [-0.004, 0.012], [-0.014, 0.004]], [upright(0), upright(1)], B.stick, [M.ink, M.ink, M.ink, M.edge, M.edge]);
 
-  // Legs on brass casters.
-  for (const [x, z] of [[-0.6, -0.2], [0.6, -0.2], [-0.4, -2.0]]) {
+  // Legs.
+  const legs: V2[] = [[-0.6, -0.2], [0.6, -0.2], [-0.4, -2.0]];
+  for (const [x, z] of legs) {
     post(o, x, z, [[0.66, 0], [0.66, 0.088, 1], [0.49, 0.088, 1], [0.478, 0.08, 1], [0.462, 0.066, 1], [0.36, 0.057], [FLOOR + 0.15, 0.05, 1], [FLOOR + 0.142, 0.058, 1], [FLOOR + 0.122, 0.058, 1], [FLOOR + 0.114, 0.05, 1], [FLOOR + 0.1, 0.03], [FLOOR + 0.05, 0.026]], B.body, M.ink);
-    for (const s of [-1, 1]) o.drum(0.046, 0.011, 0.004, m4.all(m4.T(x + s * 0.021, FLOOR + 0.046, z + 0.012), sideways), B.body, M.brass, 28, 0.012);
   }
   // Pedal lyre. The right pedal is played.
   for (const s of [-1, 1]) {
@@ -388,7 +392,10 @@ function body(g: Gfx): Mesh {
   };
   for (const x of [-0.075, 0]) pedal(B.body, [x, FLOOR + 0.13, -0.09]);
   pedal(B.pedal, [0, 0, 0]);
-  return o.mesh(g);
+  // Brass casters. We see into their hubs, so they are the one part that is drawn from both sides.
+  const solid = o.i.length;
+  for (const [x, z] of legs) for (const s of [-1, 1]) o.drum(0.046, 0.011, 0.004, m4.all(m4.T(x + s * 0.021, FLOOR + 0.046, z + 0.012), sideways), B.body, M.brass, 28, 0.012);
+  return Object.assign(wind(o).mesh(g), { solid });
 }
 
 /** The 88 keys, their dampers and strings. A vertex's part is KEYS plus the key it belongs to. */
@@ -422,7 +429,7 @@ function action(g: Gfx): Mesh {
       const gap = (p: V2, q: V2) => Math.abs((p[0] - q[0]) * d[2] - (p[1] - q[1]) * d[0]);
       const n = 14;
       for (let k = 0; k <= n; k++) {
-        if (k < n) o.i.push(o.n, o.n + 1, o.n + 2, o.n + 2, o.n + 1, o.n + 3);
+        if (k < n) o.i.push(o.n + 1, o.n, o.n + 2, o.n + 1, o.n + 2, o.n + 3);
         for (const s of [-1, 1]) o.v.push(mix(a[0], b[0], k / n), y, mix(a[1], b[1], k / n), ...d, s * mix(gap(a, c), gap(b, e), k / n), k / n, part, M.string);
         o.n += 2;
       }
@@ -433,7 +440,7 @@ function action(g: Gfx): Mesh {
     const z = mix(a[1], b[1], u);
     block(mix(a[0], b[0], u), [0.0045, z + 0.028, z - 0.028, y + 0.004], [0.0045, z + 0.024, z - 0.024, y + 0.04], part, M.white, M.black);
   });
-  return o.mesh(g);
+  return wind(o).mesh(g);
 }
 
 /** A head is an oval, in gaps between two lines, leaning like printed ones: the cosine and sine of that. */
@@ -455,7 +462,7 @@ function notes(g: Gfx): Mesh & { heads: number } {
   const back = spline<V2>([[2.02, 1.25], [2.04, 1.75], [1.94, 2.2], [1.66, 2.56], [1.28, 2.8], [1.06, 2.92]], 5);
   o.extrude([[...out, ...back.slice(1)]], 0.2, B.stem, M.ink, { M: m4.T(0, 0, -0.06) });
   weld(o, stem);
-  return Object.assign(o.mesh(g), { heads });
+  return Object.assign(wind(o).mesh(g), { heads });
 }
 
 /** Give vertices that share a place one normal, from vertex `first` on. These parts are plain ink, so only their outline looks at it, and that would come apart at every edge. */
@@ -505,14 +512,16 @@ float room(vec3 r){
  return r.y<0.?.85*lamp(vH.x-.955+1.5*uGleam,.12)*lamp(vP.z+.5+.4*(r.x-.3),.6)*smoothstep(.705,.72,vP.x):0.;
 }
 void main(){
- vec4 A=uA[vM],Q=uQ[vM];vec3 N=normalize(vN),E=uEye-vP;float D=length(E);E/=D;if(dot(N,E)<0.)N=-N;
+ vec4 A=uA[vM],Q=uQ[vM];
+ if(A.y<-1.&&vM>${M.lid}&&vM!=${M.wood}){o=vec4(uC[vM],1.);return;} // plain ink
+ vec3 N=normalize(vN),E=uEye-vP;float D=length(E);E/=D;if(dot(N,E)<0.)N=-N;
  float t,g=mix(D/uPx,gr(vH.x),Q.w>.5?.8:.5);
  if(vM<=${M.lid})t=room(reflect(-E,N));
  else if(vM==${M.wood})t=step(.012,vH.y); // ink, until the next key goes down
  else t=mix(A.z,A.w,smoothstep(A.x,A.y,dot(N,uKey)));
  // The line is bare paper until it leaves the piano; from there on it is a sheet with light and shadow on it.
  if(vM==${M.ribbon})t=mix(1.,t,smoothstep(uFree-.3,uFree,vH.x));
- float e=eng(vH.x+(Q.w>.5?uFlow:0.),g,t,uP*Q.y);
+ float e=t<=0.?0.:t>=1.?1.:eng(vH.x+(Q.w>.5?uFlow:0.),g,t,uP*Q.y);
  if(vM==${M.ribbon}){
   // Five lines along it and an ink edge on both sides, of a fixed width on screen. Where the staff gets too small to read it thins out.
   float v=vH.y/vH.z,px=1./max(gr(v),1e-6),x=v/${GAP},w=.5*uDpr*smoothstep(1.7,3.6,px*${GAP}/uDpr);
@@ -726,7 +735,7 @@ const OVAL = 8;
 const STEM = 16 + (OVAL + 1) * 2;
 const STEP = 8;
 /** The outer end of a stem, or of its shadow, and how much of it is there yet. */
-type End = Frame & { k: number };
+type End = Omit<Frame, "t"> & { k: number };
 const SIDES = [-1, 1];
 const ENDS = [0, 1];
 /** Where the faces of a beam meet, as side and depth: its front, its top, its underside. */
@@ -754,7 +763,7 @@ const CUE = 0.6;
 /** A concert grand that plays by itself. The line runs along its keys, goes in, and comes out as music. */
 export class Piano extends World {
   readonly id = "piano";
-  private body: Mesh;
+  private body: Mesh & { solid: number };
   private action: Mesh;
   private ground: Mesh;
   private notes: Mesh & { heads: number };
@@ -768,7 +777,7 @@ export class Piano extends World {
   private mats: Packed;
   private floor!: Packed;
   private key: V3 = [0, 1, 0];
-  private bones = new Float32Array(32 * 16);
+  private bones = new Float32Array(BONES * 16);
   private touch = new Float32Array(88 * 4);
   /** Ribbon steps the notes stand on. */
   private slots: number[] = [];
@@ -796,7 +805,8 @@ export class Piano extends World {
     this.body = body(g);
     this.action = action(g);
     this.notes = notes(g);
-    this.ground = new Geo().sheet([-0.64, FLOOR, 0.6], [3.44, 0, 0], [0, 0, -4], 0, 0, [1, 1]).mesh(g);
+    // As far as the shadow ever falls: the rest of the floor is not seen.
+    this.ground = new Geo().sheet([-0.64, FLOOR, 0.1], [1.64, 0, 0], [0, 0, -3.5], 0, 0, [1, 1]).mesh(g);
     const idx: number[] = [];
     const strip = (a: number, b: number) => idx.push(a, a + 1, b, b, a + 1, b + 1);
     for (let k = 0; k < SLOTS; k++) {
@@ -810,7 +820,7 @@ export class Piano extends World {
     }
     this.beams = g.mesh(this.ink, idx, [3, 3, 4], true);
     this.paint = g.program(VERT, FRAG);
-    for (let i = 0; i < 32; i++) this.bones.set(m4.id(), i * 16);
+    for (let i = 0; i < BONES; i++) this.bones.set(m4.id(), i * 16);
     const pale: Material = { ...MAT.pale, rim: 0, cast: 0 };
     this.mats = k.pack([plain(CREAM), plain(CREAM), pale, plain(INK), pale, plain(CREAM), plain(INK), plain(CREAM), pale, { ...pale, from: -0.95, full: -0.25, lo: 0.55, pitch: 1.4, flow: true }, plain(ORANGE), plain(ORANGE)]);
   }
@@ -1144,34 +1154,41 @@ export class Piano extends World {
           add(f, ex * TILT[0] - ey * TILT[1] + z * sx, down(y + ex * TILT[1] + ey * TILT[0], z), 0.1, f.u, M.shade);
         }
 
-      tops.push({ ...f, p: at(f, x, top + fall, zt + fall * 0.4, [0, 0, 0]), k: size });
-      casts.push({ ...f, p: at(f, x + zt * sx, down(top, zt), 0.1, [0, 0, 0]), k: land });
+      const { u, v, w } = f;
+      tops.push({ p: at(f, x, top + fall, zt + fall * 0.4, [0, 0, 0]), u, v, w, k: size });
+      casts.push({ p: at(f, x + zt * sx, down(top, zt), 0.1, [0, 0, 0]), u, v, w, k: land });
     }
 
-    const mid: End = { p: [0, 0, 0], t: [0, 0, 0], u: [0, 0, 0], v: [0, 0, 0], w: 0, k: 0 };
+    const mid: End = { p: [0, 0, 0], u: [0, 0, 0], v: [0, 0, 0], w: 0, k: 0 };
     const blend = (ends: End[], first: number, w: number[]) => {
+      const { p, u, v } = mid;
       mid.w = mid.k = 0;
-      mid.p.fill(0);
-      mid.u.fill(0);
-      mid.v.fill(0);
+      for (let c = 0; c < 3; c++) p[c] = u[c] = v[c] = 0;
       for (let q = 0; q < w.length; q++) {
         const e = ends[first + q];
-        mid.w += e.w * w[q];
-        mid.k += e.k * w[q];
+        const k = w[q];
+        mid.w += e.w * k;
+        mid.k += e.k * k;
         for (let c = 0; c < 3; c++) {
-          mid.p[c] += e.p[c] * w[q];
-          mid.u[c] += e.u[c] * w[q];
-          mid.v[c] += e.v[c] * w[q];
+          p[c] += e.p[c] * k;
+          u[c] += e.u[c] * k;
+          v[c] += e.v[c] * k;
         }
       }
+    };
+    /** A vertex of the beam where it is now, by height and depth. */
+    const plank = (y: number, z: number, mat: number) => {
+      const g = mid.w * GAP;
+      for (let c = 0; c < 3; c++) spot[c] = mid.p[c] + (mid.v[c] * y + mid.u[c] * z) * g;
+      put(o, i++, spot, mid.u, 0, 0, 0, mat);
     };
     for (const { first, row, steps } of BEAMS) {
       const y = -UP(first) * (0.24 + 0.92 * row);
       for (const w of steps) {
         blend(tops, first, w);
-        for (const [s, back] of PLANK) add(mid, 0, y + s * 0.28 * mid.k, 0.06 - back * 0.1 * mid.k, mid.u, M.ink);
+        for (const [s, back] of PLANK) plank(y + s * 0.28 * mid.k, 0.06 - back * 0.1 * mid.k, M.ink);
         blend(casts, first, w);
-        for (const s of SIDES) add(mid, 0, y + s * 0.28 * mid.k, 0, mid.u, M.shade);
+        for (const s of SIDES) plank(y + s * 0.28 * mid.k, 0, M.shade);
       }
     }
     this.g.refill(this.beams, o);
@@ -1179,7 +1196,11 @@ export class Piano extends World {
 
   shade(s: Shadow) {
     const { bones } = this;
+    const { gl } = this.g;
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.FRONT);
     this.k.shade(s, [{ m: this.body, bones }], this.key, [0, 0.8, -0.9], 2.2);
+    gl.disable(gl.CULL_FACE);
   }
   portal(): Portal {
     const { coin } = this;
@@ -1189,10 +1210,9 @@ export class Piano extends World {
     const { g, k, bones } = this;
     const { gl } = g;
     const o = { ...this.scene(v), bones, key: this.key, mats: this.floor, pitch: g.pitch(3.4), shadow: v.shadow };
-    k.solid(this.ground, o);
     g.use(this.paint, {
       ...this.mats,
-      uB: bones.subarray(0, BONES * 16),
+      uB: bones,
       uK: this.touch,
       uVP: o.vp,
       uEye: o.eye,
@@ -1205,9 +1225,15 @@ export class Piano extends World {
       uFree: this.marks.out,
       uGleam: this.gleam,
     });
-    g.draw(this.body);
-    g.draw(this.action);
+    // What is in front first: what it hides is then never shaded.
     g.draw(this.ribbon.mesh);
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.FRONT);
+    g.draw(this.body, 0, this.body.solid);
+    g.draw(this.action);
+    gl.disable(gl.CULL_FACE);
+    g.draw(this.body, this.body.solid, this.body.n - this.body.solid);
+    k.solid(this.ground, o);
     // A cream outline round the notes, laid down without depth so that it stays behind every one of them.
     const { heads, n } = this.notes;
     const there = (heads / SLOTS) * this.down;

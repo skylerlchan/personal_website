@@ -38,7 +38,7 @@ export class Hello extends World {
     if (phone) {
       const top = 50;
       const low = words.y0 - Math.max(20, H * 0.034);
-      em = Math.min((W * 0.885) / 2.6, (low - top) / 2.86);
+      em = Math.min(((W - 14) * 0.885) / 2.6, (low - top) / 2.86); // the line at the side takes a little of the width
       b1 = mix(top + 1.18 * em, low - 1.68 * em, 0.42);
       x1 = W * 0.075 - 0.521 * em;
       x2 = W * 0.075 + 0.013 * em;
@@ -92,7 +92,7 @@ export class Hello extends World {
       : [s, [s[0] + 0.13 * em, s[1] + 0.22 * em], [s[0] + 0.2 * em, s[1] + 0.52 * em], [s[0] + 0.08 * em, s[1] + 0.86 * em], [s[0] - 0.32 * em, s[1] + 1.12 * em], [2.9 * em, 0.86 * em], [1.8 * em, 0.84 * em], [em, 0.74 * em], [0.46 * em, 0.56 * em], [0.14 * em, 0.36 * em], [0, r * 0.86]];
     L.push(joined([word("k", x2, b2, phone ? 0.62 : 0.74, near), flourish(sweep, r, f, pw, near, [Math.cos(this.outA), Math.sin(this.outA)])], f));
     this.g.free(this.ink);
-    this.ink = inkMesh(this.g, L, f);
+    this.ink = inkMesh(this.g, L, f, em);
   }
 
   update(t: number) {

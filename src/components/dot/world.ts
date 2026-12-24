@@ -39,7 +39,7 @@ export type View = {
  * at an angle it is an oval: r is then its larger half width, and it has to be
  * round and facing us by the time we fall through.
  */
-export type Portal = { p: V3; r: number; M?: M4 };
+export type Portal = { p: V3; r: number; M?: M4; shut?: boolean };
 /** A place the line goes through, in scene coordinates: half width there, and which way its upper face looks. */
 export type Knot = { p: V3; w: number; up: V3 };
 /** The line as laid: points, half widths, normals and length so far, to place things along it. */

@@ -1,8 +1,8 @@
-import { CREAM, ENG, flat, INK, line, type Kit, type Packed, type Shadow } from "../engrave";
+import { CREAM, ENG, flat, INK, line, type Kit, type Packed } from "../engrave";
 import { LAYOUT } from "../geo";
 import type { Gfx, Mesh, Prog } from "../gl";
-import { clamp, m4, mix, relax, rng, spline, ss, TAU, v3, type RGB, type V2, type V3 } from "../math";
-import { RIM, World, type Cam, type Env, type Knot, type Portal, type Rect, type View } from "../world";
+import { clamp, m4, mix, relax, rng, spline, ss, TAU, v3, type M4, type RGB, type V2, type V3 } from "../math";
+import { RIM, World, type Env, type Knot, type Portal, type Rect, type View } from "../world";
 import { LAND } from "./data";
 
 const RAD = Math.PI / 180;
@@ -10,6 +10,9 @@ const RAD = Math.PI / 180;
 const FAR = 4.65;
 const BIG = 1 / Math.sqrt(1 - 1 / FAR ** 2);
 const SUN: V3 = v3.norm([-0.47, 0.56, 0.68]);
+/** Right and up as the sun sees it. */
+const SUN_X = v3.norm(v3.cross([0, 1, 0], SUN));
+const SUN_Y = v3.cross(SUN, SUN_X);
 /**
  * The middle of the storm: in the empty Pacific, so nothing famous is covered. We rest straight in front of it, so its
  * eye is a true circle all the way down and the next world shows in the middle of it.
@@ -21,10 +24,19 @@ const HOLE = 0.13;
 const ROOF = Math.sqrt(1 - STORM[0] ** 2 - STORM[1] ** 2);
 const DEEP = ROOF - 0.7;
 const SLOPE = (LIP - HOLE) / (ROOF - DEEP);
+/** The storm's own axes: up out of its middle, and across. The third is y. */
+const UP: V3 = [...STORM, ROOF];
+const ACROSS: V3 = [ROOF, 0, -STORM[0]];
 /** How fast the spiral winds in. The storm's arms and the ribbon follow the same one. */
 const WIND = 0.36;
 /** How high over the middle of the globe the ribbon passes. */
 const RISE = 1.14;
+/** Beyond this distance from the eye there is no storm: from there on the ground has a simpler shader. */
+const CALM = 0.4;
+/** The latitude and longitude the camera hangs over, and how far the pole leans to the right. */
+const LAT = 15 * RAD;
+const LON = -91 * RAD;
+const LEAN = 12 * RAD;
 
 /** The point at depth d along the ray (x, y, -1) from where we rest. */
 const along = ([x, y]: V2, d: number): V3 => [STORM[0] + x * d, STORM[1] + y * d, FAR - d];
@@ -38,15 +50,21 @@ const meet = ([x, y]: V2, radius: number) => {
 /** The Earth, and high above it the line: a ribbon that takes the edge off the sunlight. It winds in on a hurricane, and the eye of the storm is the way on. */
 export class Earth extends World {
   readonly id = "hmei";
-  private globeP: Prog;
-  private rainP: Prog;
-  private land: WebGLTexture;
+  private p: Record<"storm" | "calm" | "air" | "wall" | "rain", Prog>;
+  private storm: Mesh;
+  private calm: Mesh;
+  private air: Mesh;
+  private wall: Mesh;
+  private land: Land;
+  private veil: Veil;
   private noise: WebGLTexture;
   private drops: Mesh;
   private ribbon: Ribbon | null = null;
   private mats!: Packed;
-  /** Scene to globe directions. */
+  /** Scene to map directions, as columns. */
   private G: number[] = [];
+  /** The pole along the storm's axes. */
+  private pole: V3 = [0, 1, 0];
   private t = 0;
   /** How far the storm has stirred the sea, in radians at its edge. */
   private stir = 0;
@@ -55,9 +73,18 @@ export class Earth extends World {
 
   constructor(g: Gfx, k: Kit) {
     super(g, k);
-    this.globeP = g.program(QUAD, GLOBE);
-    this.rainP = g.program(RAIN, DROP);
-    this.land = landMap(g);
+    this.p = {
+      storm: g.program(SHELL, "#define STORM\n" + GROUND),
+      calm: g.program(SHELL, GROUND),
+      air: g.program(RING_OF_AIR, AIR),
+      wall: g.program(WELL, WALL),
+      rain: g.program(RAIN, DROP),
+    };
+    [this.storm, this.calm] = shells(g);
+    this.air = hoop(g);
+    this.wall = well(g);
+    this.land = new Land(g);
+    this.veil = new Veil(g);
     this.noise = noiseMap(g);
     this.drops = rainfall(g, 130);
   }
@@ -172,11 +199,15 @@ export class Earth extends World {
   update(t: number, dt: number) {
     const { leave, arrive } = this;
     this.t = t;
+    this.land.lay();
+    this.veil.fresh = false;
     // The lines on the ribbon run at 16 pixels a second on every screen: any faster and they jump more than their own width from frame to frame, and flicker. Close up they stop.
     this.flow -= dt * 16 * (this.dt / this.f) * (1 - ss(0, 0.25, leave));
     // We hang over one spot, like a weather satellite: the Earth only sways, and what moves is the weather. As we come it swings the Americas round.
     const lon = -91 + 14 * (1 - ss(0.3, 1, arrive)) + 3 * Math.sin(t * 0.25);
-    this.G = globe(15 * RAD, lon * RAD, 12 * RAD);
+    const [east, pole, south] = globe(lon * RAD);
+    this.G = this.land.turn(east, pole, south);
+    this.pole = [v3.dot(pole, ACROSS), pole[1], v3.dot(pole, UP)];
     this.stir = 2.1 * ss(0.4, 0.95, arrive) + 0.12 * Math.sin(t * 0.6);
     // The scene comes up to meet us as we pass the window, so the globe fills the picture early.
     const near = 4.4 * (1 - arrive) * ss(0.2, 0.46, arrive);
@@ -185,8 +216,9 @@ export class Earth extends World {
     this.ribbon!.pose(t, mix(0.34, 1, ss(0, 1, clamp((arrive - 0.28) / 0.66) ** 0.7)), 1 - ss(0, 0.2, leave), near);
   }
 
-  shade(s: Shadow) {
-    this.k.shade(s, [{ m: this.ribbon!.mesh, bones: this.k.ids }], SUN, [0, 0, 0], 1.02);
+  /** The one shadow here is the ribbon's on the ground, and it is soft: a small picture of it does. */
+  shade() {
+    if (this.leave < 0.5) this.veil.draw(this.ribbon!.mesh);
   }
 
   portal(): Portal {
@@ -196,29 +228,25 @@ export class Earth extends World {
   draw(v: View) {
     const { g, k, ribbon } = this;
     const { cam } = v;
-    const o = { ...this.scene(v), bones: k.ids, key: SUN, mats: this.mats, pitch: g.pitch(3.4), shadow: v.shadow, flow: this.flow };
-    g.tex(0, v.shadow.tex);
-    g.tex(1, this.land);
-    g.tex(2, this.noise);
-    g.use(this.globeP, {
-      uBox: this.frame(cam, o.eye, v.box),
-      uMap: [Math.cos(cam.psi), Math.sin(cam.psi), 1 / cam.f / g.dpr],
-      uC: [cam.c[0] * g.dpr, (g.H - cam.c[1]) * g.dpr],
-      uX: o.eye,
-      uVP: o.vp,
-      uL: v.shadow.L,
-      uG: this.G,
-      uSun: SUN,
-      uInk: INK,
-      uPap: CREAM,
-      uP: o.pitch,
-      uT: this.t,
-      uStir: this.stir,
-      uSh: 0,
-      uLand: 1,
-      uNoise: 2,
-    });
-    g.draw(g.quad);
+    const o = { ...this.scene(v), bones: k.ids, key: SUN, mats: this.mats, pitch: g.pitch(3.4), flow: this.flow };
+    k.halo(ribbon!.mesh, o, 0, INK); // its place first, so that no ground is worked out where the ribbon will cover it
+    const far = v3.len(o.eye);
+    const u = { uVP: o.vp, uX: o.eye, uPix: 1 / cam.f / g.dpr, uSun: SUN, uInk: INK, uPap: CREAM, uP: o.pitch, uT: this.t };
+    g.gl.enable(g.gl.CULL_FACE);
+    if (far > 1.3) {
+      g.use(this.p.air, u); // from any closer it is out of the picture
+      g.draw(this.air);
+    }
+    if (far > 1) {
+      const ground = { ...u, uG: this.G, uPole: this.pole, uLow: Math.asin(this.pole[2]), uStir: this.stir, uNoise: g.tex(2, this.noise), uVeil: g.tex(1, this.veil.map), uLand: g.tex(0, this.land.map), uCast: this.veil.fresh ? 0.7 : 0 };
+      g.use(this.p.storm, ground);
+      g.draw(this.storm);
+      g.use(this.p.calm, ground);
+      g.draw(this.calm);
+    }
+    g.use(this.p.wall, { ...u, uTurn: (this.t * 0.22) % TAU, uB: BILLOWS });
+    g.draw(this.wall);
+    g.gl.disable(g.gl.CULL_FACE);
     // The gap around the ribbon must not hide the ribbon where it passes behind itself.
     g.gl.depthMask(false);
     k.halo(ribbon!.mesh, o, 2 * g.dpr, INK);
@@ -246,7 +274,7 @@ export class Earth extends World {
     const k = ss(0.18, 0.34, this.leave);
     if (k <= 0 && this.wet) return;
     this.wet = true; // the first time it is drawn with no width, so the shader is ready before we fall
-    g.use(this.rainP, {
+    g.use(this.p.rain, {
       uVP: v.vp,
       uView: [g.cv.width / 2, g.cv.height / 2, v.cam.f * g.dpr],
       uT: this.t,
@@ -255,20 +283,6 @@ export class Earth extends World {
       uCol: ink,
     });
     g.draw(this.drops);
-  }
-
-  /** The part of a window the globe can be seen in, from a point in the scene. */
-  private frame(cam: Cam, [x, y, z]: V3, box: View["box"]): number[] {
-    const { W, H } = this.g;
-    const c = Math.cos(cam.psi);
-    const s = Math.sin(cam.psi);
-    const reach = (u: number, side: number) => {
-      const d = Math.hypot(u, z);
-      return d < 1.3 ? side * 1e4 : cam.f * Math.tan(Math.atan2(u, z) + side * Math.asin(1.06 / d));
-    };
-    const X = (side: number) => ((cam.c[0] + reach(-c * x - s * y, side)) / W) * 2 - 1;
-    const Y = (side: number) => 1 - ((cam.c[1] - reach(s * x - c * y, side)) / H) * 2;
-    return [Math.max(box[0], X(-1)), Math.max(box[1], Y(-1)), Math.min(box[2], X(1)), Math.min(box[3], Y(1))];
   }
 }
 
@@ -291,16 +305,12 @@ function fit({ W, H, phone, words, lines, free, ask }: Env): V3 {
   return [W / 2, H / 2, 60];
 }
 
-/** Scene directions to globe directions, as columns: the latitude and longitude under us, and how far the pole leans to the right. */
-function globe(lat: number, lon: number, lean: number): number[] {
-  const roll = ([x, y, z]: V3): V3 => [x * Math.cos(lean) + y * Math.sin(lean), y * Math.cos(lean) - x * Math.sin(lean), z];
-  const pole: V3 = [0, Math.cos(lat), Math.sin(lat)];
-  const south: V3 = [0, -Math.sin(lat), Math.cos(lat)];
+/** Where the globe's own axes point in the scene, with this longitude under us: to where the equator meets the meridian of Greenwich, to the north pole, and to 90 degrees east. */
+function globe(lon: number): [V3, V3, V3] {
+  const roll = ([x, y, z]: V3): V3 => [x * Math.cos(LEAN) + y * Math.sin(LEAN), y * Math.cos(LEAN) - x * Math.sin(LEAN), z];
+  const south: V3 = [0, -Math.sin(LAT), Math.cos(LAT)];
   const east: V3 = [1, 0, 0];
-  const a = roll(v3.sub(v3.mul(south, Math.cos(lon)), v3.mul(east, Math.sin(lon))));
-  const b = roll(pole);
-  const c = roll(v3.add(v3.mul(south, Math.sin(lon)), v3.mul(east, Math.cos(lon))));
-  return [a[0], b[0], c[0], a[1], b[1], c[1], a[2], b[2], c[2]];
+  return [roll(v3.sub(v3.mul(south, Math.cos(lon)), v3.mul(east, Math.sin(lon)))), roll([0, Math.cos(LAT), Math.sin(LAT)]), roll(v3.add(v3.mul(south, Math.sin(lon)), v3.mul(east, Math.cos(lon))))];
 }
 
 /** A place the ribbon goes through. `free`: how loosely it hangs in the wind there. `lit`: it brings its own light. */
@@ -323,27 +333,30 @@ function even(P: number[][], n: number): number[][] {
   return o;
 }
 
-/** Cross-section of the ribbon, in pairs: across, up, normal across and up, side, material. Two faces, each with a hem at both edges. */
-const RING = [
-  [-1, 1, -0.12, 1, 0.25, 0],
-  [1, 1, 0.12, 1, 0.25, 0],
-  [1, 1, 0, 1, 0.25, 1],
-  [1, 0, 1, 0, 0.25, 1],
-  [1, 0, 1, 0, 0.75, 1],
-  [1, -1, 0, -1, 0.75, 1],
-  [1, -1, 0.12, -1, 0.75, 0],
-  [-1, -1, -0.12, -1, 0.75, 0],
-  [-1, -1, 0, -1, 0.75, 1],
-  [-1, 0, -1, 0, 0.75, 1],
-  [-1, 0, -1, 0, 0.25, 1],
-  [-1, 1, 0, 1, 0.25, 1],
-];
+/** Cross-section of the ribbon, in pairs, six numbers each: across, up, normal across and up, side, material. Two faces, each with a hem at both edges. */
+const RING = new Float32Array([
+  -1, 1, -0.12, 1, 0.25, 0,
+  1, 1, 0.12, 1, 0.25, 0,
+  1, 1, 0, 1, 0.25, 1,
+  1, 0, 1, 0, 0.25, 1,
+  1, 0, 1, 0, 0.75, 1,
+  1, -1, 0, -1, 0.75, 1,
+  1, -1, 0.12, -1, 0.75, 0,
+  -1, -1, -0.12, -1, 0.75, 0,
+  -1, -1, 0, -1, 0.75, 1,
+  -1, 0, -1, 0, 0.75, 1,
+  -1, 0, -1, 0, 0.25, 1,
+  -1, 1, 0, 1, 0.25, 1,
+]);
 /** How wide a hem is, as a share of half the ribbon. It has none where it meets the worlds on either side. */
 const HEM = 0.15;
 /** The wave that runs along the ribbon: radians per unit and per second, how far it lifts, and how far the face leans and rolls with it. */
 const WAVE = { k: 6, w: 2.6, lift: 0.009, lean: 0.6, roll: 0.5 };
 /** The slow breath of the veil, along our line of sight: radians per second, and its middle and reach as a share of the distance. We hardly see it move, but its shadow sweeps the continents. */
 const BREATH = { w: 0.45, mid: -0.045, reach: 0.115 };
+
+/** Numbers in one point of the ribbon's path. */
+const PLACED = 9;
 
 /**
  * The line, alive: a strip along a path of [point 3, up 3, log of half width,
@@ -354,27 +367,35 @@ class Ribbon {
   readonly mesh: Mesh;
   private v: Float32Array;
   /** Length so far at each ring, and the ring's frame: along, up, across. */
-  private s = [0];
-  private T: V3[];
-  private U: V3[];
-  private S: V3[];
+  private s: Float32Array;
+  private T: Float32Array;
+  private U: Float32Array;
+  private S: Float32Array;
+  private path: Float32Array;
+  /** It hangs as it does for good, until it moves again. */
+  private still = false;
 
   constructor(
     private g: Gfx,
-    private path: number[][],
+    path: number[][],
     /** How high the window is that it comes in by. */
     private from: number,
   ) {
     const n = path.length;
-    const m = RING.length;
+    const m = RING.length / 6;
     const P = path.map((q): V3 => [q[0], q[1], q[2]]);
-    for (let i = 1; i < n; i++) this.s.push(this.s[i - 1] + v3.len(v3.sub(P[i], P[i - 1])));
-    this.T = P.map((_, i) => v3.norm(v3.sub(P[Math.min(n - 1, i + 1)], P[Math.max(0, i - 1)])));
-    this.U = path.map((q, i) => {
+    const s = [0];
+    for (let i = 1; i < n; i++) s.push(s[i - 1] + v3.len(v3.sub(P[i], P[i - 1])));
+    const T = P.map((_, i) => v3.norm(v3.sub(P[Math.min(n - 1, i + 1)], P[Math.max(0, i - 1)])));
+    const U = path.map((q, i) => {
       const u: V3 = [q[3], q[4], q[5]];
-      return v3.norm(v3.sub(u, v3.mul(this.T[i], v3.dot(u, this.T[i]))));
+      return v3.norm(v3.sub(u, v3.mul(T[i], v3.dot(u, T[i]))));
     });
-    this.S = this.T.map((t, i) => v3.cross(t, this.U[i]));
+    this.s = new Float32Array(s);
+    this.path = new Float32Array(path.flat());
+    this.T = new Float32Array(T.flat());
+    this.U = new Float32Array(U.flat());
+    this.S = new Float32Array(T.flatMap((t, i) => v3.cross(t, U[i])));
     const idx: number[] = [];
     for (let i = 0; i < n - 1; i++)
       for (let j = 0; j < m; j += 2) {
@@ -387,8 +408,11 @@ class Ribbon {
 
   /** How much of it has run out, 0 to 1, how much it moves in the wind, and how much nearer the scene is than at rest. Runs every frame: plain numbers, nothing allocated. */
   pose(t: number, out: number, wind: number, near: number) {
-    const { v, s, path, from, T, U, S } = this;
-    const n = path.length;
+    const settled = out === 1 && wind === 0 && near === 0;
+    if (settled && this.still) return;
+    this.still = settled;
+    const { v, s, path: P, from, T, U, S } = this;
+    const n = s.length;
     const head = out * s[n - 1];
     const breath = wind * (BREATH.mid + BREATH.reach * Math.sin(BREATH.w * t));
     let tip = 0;
@@ -400,32 +424,47 @@ class Ribbon {
       const k = past ? tip : i;
       const f = past ? (head - s[tip]) / (s[tip + 1] - s[tip]) : 0;
       const at = past ? head : s[i];
-      const a = path[k];
-      const b = path[Math.min(n - 1, k + 1)];
-      const free = a[7] * wind;
+      const a = k * PLACED;
+      const b = Math.min(n - 1, k + 1) * PLACED;
+      const free = P[a + 7] * wind;
       const w = WAVE.k * at - WAVE.w * t;
       const lift = WAVE.lift * free * Math.sin(w);
       const lean = WAVE.lean * free * Math.cos(w);
       const roll = WAVE.roll * free * Math.sin(w * 0.62 + 1);
       const cos = Math.cos(roll);
       const sin = Math.sin(roll);
-      const wide = Math.exp(mix(a[6], b[6], f)) * (out < 1 ? ss(0, 0.5, head - at + 0.02) : 1);
+      const wide = Math.exp(mix(P[a + 6], P[b + 6], f)) * (out < 1 ? ss(0, 0.5, head - at + 0.02) : 1);
       const thick = wide * 0.07;
-      const nearer = 1 + breath * a[7];
       const hem = 1 - HEM * ss(0.08, 0.3, i / n) * ss(1, 0.9, i / n);
-      for (let j = 0; j < RING.length; j++) {
-        const c = RING[j];
-        for (let d = 0; d < 3; d++) {
-          const up = U[k][d] * cos + S[k][d] * sin;
-          const across = S[k][d] * cos - U[k][d] * sin;
-          const eye = d < 2 ? STORM[d] : FAR;
-          v[q + d] = eye + (mix(a[d], b[d], f) - eye) * nearer + across * wide * c[0] * (c[1] ? hem : 1) + up * (lift + thick * c[1]);
-          v[q + 3 + d] = across * c[2] + (up - T[k][d] * lean) * c[3];
-        }
-        v[q + 2] -= near * clamp((v[q + 2] - 1) / (from - 1)) ** 1.25; // it stays with the window behind us while the scene comes nearer
+      const own = P[a + 8] > 0.5 ? 2 : 0;
+      // The middle of the ring, breathing along our line of sight, and its frame, rolled.
+      const nearer = 1 + breath * P[a + 7];
+      const x = mix(STORM[0], mix(P[a], P[b], f), nearer);
+      const y = mix(STORM[1], mix(P[a + 1], P[b + 1], f), nearer);
+      const z = mix(FAR, mix(P[a + 2], P[b + 2], f), nearer);
+      const c = k * 3;
+      const sx = S[c] * cos - U[c] * sin;
+      const sy = S[c + 1] * cos - U[c + 1] * sin;
+      const sz = S[c + 2] * cos - U[c + 2] * sin;
+      const ux = U[c] * cos + S[c] * sin;
+      const uy = U[c + 1] * cos + S[c + 1] * sin;
+      const uz = U[c + 2] * cos + S[c + 2] * sin;
+      const nx = ux - T[c] * lean;
+      const ny = uy - T[c + 1] * lean;
+      const nz = uz - T[c + 2] * lean;
+      for (let j = 0; j < RING.length; j += 6) {
+        const side = wide * RING[j] * (RING[j + 1] ? hem : 1);
+        const up = lift + thick * RING[j + 1];
+        const high = z + sz * side + uz * up;
+        v[q] = x + sx * side + ux * up;
+        v[q + 1] = y + sy * side + uy * up;
+        v[q + 2] = near > 0 ? high - near * clamp((high - 1) / (from - 1)) ** 1.25 : high; // it stays with the window behind us while the scene comes nearer
+        v[q + 3] = sx * RING[j + 2] + nx * RING[j + 3];
+        v[q + 4] = sy * RING[j + 2] + ny * RING[j + 3];
+        v[q + 5] = sz * RING[j + 2] + nz * RING[j + 3];
         v[q + 6] = at;
-        v[q + 7] = c[4];
-        v[q + 9] = c[5] || (a[8] > 0.5 ? 2 : 0);
+        v[q + 7] = RING[j + 4];
+        v[q + 9] = RING[j + 5] || own;
         q += 10;
       }
     }
@@ -450,6 +489,238 @@ function rainfall(g: Gfx, n: number): Mesh {
   }
   return g.mesh(v, idx, [2, 4]);
 }
+
+/** Points round the storm and the eye in every ring of the meshes below. */
+const ROUND = 72;
+
+/**
+ * The ground as two meshes, wound about the middle of the storm: what the
+ * storm can reach, and the rest of the ball. They only say which pixels to
+ * draw. Every pixel finds its own place on the true ball, so they stand a
+ * hair proud of it.
+ */
+function shells(g: Gfx): [Mesh, Mesh] {
+  const at = (tilt: number, a: number): V3 => {
+    const side = v3.add(v3.mul(ACROSS, Math.cos(a)), [0, Math.sin(a), 0]);
+    return v3.add(v3.mul(UP, Math.cos(tilt)), v3.mul(side, Math.sin(tilt)));
+  };
+  // The ground begins at the lip of the well.
+  const lip = Array.from({ length: ROUND + 1 }, (_, i): V2 => {
+    const p = brim((i / ROUND) * TAU);
+    return [Math.acos(v3.dot(p, UP)), Math.atan2(p[1], v3.dot(p, ACROSS))];
+  });
+  const calm = lip.map(([tilt, a]) => {
+    let t = tilt;
+    const far = ([x, y, z]: V3) => (Math.hypot(x - STORM[0], y - STORM[1]) * (FAR - ROOF)) / (FAR - z);
+    while (t < 0.8 && far(at(t, a)) < CALM) t += 0.01;
+    return t;
+  });
+  const shell = (n: number, tilt: (i: number, k: number) => number, proud: (k: number) => number) => {
+    const v: number[] = [];
+    const idx: number[] = [];
+    for (let j = 0; j <= n; j++)
+      for (let i = 0; i <= ROUND; i++) {
+        v.push(...v3.mul(at(tilt(i, j / n), lip[i][1]), 1 + 0.003 * proud(j / n)));
+        const a = j * (ROUND + 1) + i;
+        if (j < n && i < ROUND) idx.push(a, a + ROUND + 1, a + 1, a + 1, a + ROUND + 1, a + ROUND + 2);
+      }
+    return g.mesh(v, idx, [3]);
+  };
+  return [shell(6, (i, k) => mix(lip[i][0], calm[i], k), (k) => k), shell(26, (i, k) => mix(calm[i], Math.PI, k), () => 1)];
+}
+
+/** Where the wall of the well comes out of the ground, at this angle about its axis. */
+function brim(a: number): V3 {
+  const out = STORM[0] * Math.cos(a) + STORM[1] * Math.sin(a);
+  const foot = HOLE - SLOPE * DEEP;
+  const b = SLOPE * (out + foot);
+  const c = STORM[0] ** 2 + STORM[1] ** 2 + 2 * foot * out + foot * foot - 1;
+  const z = (Math.sqrt(b * b - (1 + SLOPE * SLOPE) * c) - b) / (1 + SLOPE * SLOPE);
+  const r = foot + SLOPE * z;
+  return [STORM[0] + r * Math.cos(a), STORM[1] + r * Math.sin(a), z];
+}
+
+/** The edge of the air: a flat ring, its corners as angle and side. */
+function hoop(g: Gfx): Mesh {
+  const n = 120;
+  const idx = Array.from({ length: n }, (_, i) => [2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 2, 2 * i + 1, 2 * i + 3]).flat();
+  return g.mesh(Array.from({ length: 2 * n + 2 }, (_, i) => [((i >> 1) / n) * TAU, i % 2]).flat(), idx, [2]);
+}
+
+/**
+ * The billows of cloud on the wall of the eye, wound down it `N` to a turn:
+ * the angle and the depth of each one's middle, how large it is and how its
+ * puffs lie. Depth counts in turns, `TURNS` from the cloud tops to the foot.
+ */
+const TURNS = 4.2;
+const N = 6.3;
+/** The number of the first one, and the chances of each, in thousandths: its size, and how far it has slipped along and down. */
+const FIRST = -13;
+const DICE =
+  "971195375676291631184718976234017385566215908824131511012320854539145261664957730633691255406867486918852750061888703000000000939112297082148250594133514367309745" +
+  "336043270461855739988680146176869489434785092766983615816282024324709369029805625154156741447598814207215801820430374707689211215795986242719381664843516476393168" +
+  "945188494535266178887719918496789402176219340707850693411004611996717092996659854641566613";
+const COUNT = DICE.length / 9;
+/** How far out one still throws a shadow, in its own radii, and how much the puffs can add to it. */
+const SHADE = 1.34;
+const PUFF = 0.34;
+/** Half the width in radians and half the height in turns, of the smallest and the largest. */
+const WIDTH: V2 = [(0.8 * TAU) / N, (1.1 * TAU) / N];
+const HEIGHT: V2 = [0.8, 1.25];
+const BILLOWS = new Float32Array(
+  Array.from({ length: COUNT }, (_, i) => {
+    const j = i + FIRST;
+    const [size, along, down] = [0, 3, 6].map((k) => +DICE.slice(i * 9 + k, i * 9 + k + 3) / 1000);
+    return [((j + 0.3 + 0.4 * along) * TAU) / N, (j + 0.5) / N + 0.3 * down - 0.15, size, down];
+  }).flat(),
+);
+
+/**
+ * The wall of the well, cut into cells. A vertex is its angle and depth, and
+ * the billows that matter in its cell, the front one first, six bits each: so
+ * a pixel need not look for them. There is room for eight; what lies under
+ * those is never seen.
+ */
+function well(g: Gfx): Mesh {
+  const rows = 24;
+  const [from, to] = [-0.6, TURNS * 1.03]; // from above the highest point of the lip to just under the foot
+  const columns = ROUND / 2; // two quads wide each, to be round
+  const ha = Math.PI / columns;
+  const hq = (to - from) / rows / 2;
+  const v: number[] = [];
+  const idx: number[] = [];
+  const seen: { n: number; turn: number }[] = [];
+  for (let j = 0; j < rows; j++)
+    for (let i = 0; i < columns; i++) {
+      const a = (2 * i + 1) * ha - Math.PI;
+      const q = from + (2 * j + 1) * hq;
+      seen.length = 0;
+      let whole = -1;
+      for (let n = 0; n < COUNT; n++) {
+        const down = Math.abs(q - BILLOWS[n * 4 + 1]);
+        if (down > 2) continue;
+        const turn = Math.round((BILLOWS[n * 4] - a) / TAU);
+        const round = Math.abs(a - BILLOWS[n * 4] + TAU * turn);
+        const size = BILLOWS[n * 4 + 2];
+        const x = 1 / (WIDTH[0] + (WIDTH[1] - WIDTH[0]) * size);
+        const y = 1 / (HEIGHT[0] + (HEIGHT[1] - HEIGHT[0]) * size);
+        if ((Math.max(0, round - ha) * x) ** 2 + (Math.max(0, down - hq) * y) ** 2 > (SHADE + 0.03) ** 2) continue;
+        seen.push({ n, turn });
+        if (((round + ha) * x) ** 2 + ((down + hq) * y) ** 2 < (1 - PUFF) ** 2) whole = Math.max(whole, n);
+      }
+      // Each turn lies over the one below, and in a turn each billow lies over the one before.
+      seen.sort((x, y) => x.turn - y.turn || y.n - x.n);
+      if (whole >= 0) seen.length = seen.findIndex((b) => b.n === whole) + 1; // nothing shows from under one that covers the whole cell
+      const pack = (k: number) => {
+        let sum = 0;
+        for (let c = 3; c >= 0; c--) sum = sum * 64 + (seen[k + c]?.n ?? 63);
+        return sum;
+      };
+      const [near, far] = [pack(0), pack(4)];
+      const k = v.length / 4;
+      for (const x of [a - ha, a, a + ha]) v.push(x, q - hq, near, far, x, q + hq, near, far);
+      for (const c of [k, k + 2]) idx.push(c, c + 2, c + 1, c + 1, c + 2, c + 3);
+    }
+  return g.mesh(v, idx, [2, 2]);
+}
+
+/** A picture that can be drawn into, and what to draw into it with. */
+function canvas({ gl }: Gfx, size: number, format: number): { tex: WebGLTexture; fb: WebGLFramebuffer } {
+  const tex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texStorage2D(gl.TEXTURE_2D, format === gl.R8 ? 1 : Math.log2(size) + 1, format, size, size);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, format === gl.R8 ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const fb = gl.createFramebuffer()!;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { tex, fb };
+}
+/** Draw into one from here on, over whatever is there. */
+function onto({ gl }: Gfx, fb: WebGLFramebuffer, size: number) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.viewport(0, 0, size, size);
+  for (const k of [gl.STENCIL_TEST, gl.SCISSOR_TEST, gl.DEPTH_TEST, gl.BLEND, gl.CULL_FACE]) gl.disable(k);
+}
+
+/** The map of the world, laid out once as seen from straight above the place we hang over: then no pixel has to work out its longitude and latitude. */
+class Land {
+  readonly map: WebGLTexture;
+  private fb: WebGLFramebuffer | null;
+  private flat: WebGLTexture;
+  private p: Prog;
+  /** The map's own axes in globe directions: right, up and toward us. */
+  private axes: M4;
+
+  constructor(private g: Gfx) {
+    const { tex, fb } = canvas(g, MAP, g.gl.RGBA8);
+    this.map = tex;
+    this.fb = fb;
+    this.flat = landMap(g);
+    this.p = g.program(SQUARE, LAY);
+    const [a, b] = [LAT, LON];
+    this.axes = m4.basis([-Math.sin(b), 0, Math.cos(b)], [-Math.sin(a) * Math.cos(b), Math.cos(a), -Math.sin(a) * Math.sin(b)], [Math.cos(a) * Math.cos(b), Math.sin(a), Math.cos(a) * Math.sin(b)], [0, 0, 0]);
+  }
+
+  /** The first time, draw it. Not when it is made: the shader would not be ready. */
+  lay() {
+    const { g, fb } = this;
+    if (!fb) return;
+    const { gl } = g;
+    onto(g, fb, MAP);
+    g.use(this.p, { uFlat: g.tex(0, this.flat), uAxes: this.axes });
+    g.draw(g.quad);
+    gl.bindTexture(gl.TEXTURE_2D, this.map);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.deleteFramebuffer(fb);
+    gl.deleteTexture(this.flat);
+    this.fb = null;
+  }
+
+  /** Scene to map directions, as columns, when the globe's axes point this way in the scene. */
+  turn(...axes: [V3, V3, V3]): number[] {
+    return [0, 1, 2].flatMap((c) => [0, 4, 8].map((k) => axes[0][c] * this.axes[k] + axes[1][c] * this.axes[k + 1] + axes[2][c] * this.axes[k + 2]));
+  }
+}
+/** Size of that map in pixels, and how much of the globe is on it: 2 is all of it, this is 120 degrees each way. */
+const MAP = 1024;
+const SPAN = 1.74;
+
+/** The sunlight that gets past the ribbon, as the ground sees it from under each point of a picture taken from the sun. */
+class Veil {
+  readonly map: WebGLTexture;
+  /** Drawn for this frame. */
+  fresh = false;
+  private sharp: { tex: WebGLTexture; fb: WebGLFramebuffer };
+  private soft: { tex: WebGLTexture; fb: WebGLFramebuffer };
+  private cut: Prog;
+  private blur: Prog;
+
+  constructor(private g: Gfx) {
+    this.sharp = canvas(g, 2 * VEIL, g.gl.R8);
+    this.soft = canvas(g, VEIL, g.gl.R8);
+    this.map = this.soft.tex;
+    this.cut = g.program(ABOVE, CUT);
+    this.blur = g.program(SQUARE, BLUR);
+  }
+
+  draw(ribbon: Mesh) {
+    const { g } = this;
+    onto(g, this.sharp.fb, 2 * VEIL);
+    g.gl.clearColor(1, 1, 1, 1);
+    g.gl.clear(g.gl.COLOR_BUFFER_BIT);
+    g.use(this.cut, { uX: SUN_X, uY: SUN_Y, uZ: SUN });
+    g.draw(ribbon);
+    onto(g, this.soft.fb, VEIL);
+    g.use(this.blur, { uSharp: g.tex(0, this.sharp.tex) });
+    g.draw(g.quad);
+    this.fresh = true;
+  }
+}
+/** Size of that picture in pixels. */
+const VEIL = 192;
 
 /** The world as a picture, north on top: how much land in red, hills in green, and in blue the land with its lakes filled in. */
 function landMap(g: Gfx): WebGLTexture {
@@ -598,11 +869,9 @@ function texture({ gl }: Gfx, w: number, h: number, data: Uint8Array, wrap: numb
   return t;
 }
 
-const QUAD = `layout(location=0) in vec2 aP;uniform vec4 uBox;void main(){gl_Position=vec4(mix(uBox.xy,uBox.zw,aP*.5+.5),0.,1.);}`;
-
 const num = (v: number) => v.toFixed(6);
 /** The well, for the shaders. */
-const PLACE = `const float TAU=6.2831853,FAR=${num(FAR)},LIP=${num(LIP)},HOLE=${num(HOLE)},SLOPE=${num(SLOPE)},ROOF=${num(ROOF)},DEEP=${num(DEEP)},WIND=${num(WIND)};const vec2 EYE=vec2(${STORM.map(num)});
+const PLACE = `const float TAU=6.2831853,FAR=${num(FAR)},LIP=${num(LIP)},HOLE=${num(HOLE)},SLOPE=${num(SLOPE)},ROOF=${num(ROOF)},DEEP=${num(DEEP)},WIND=${num(WIND)},TURNS=${num(TURNS)},K=TURNS/(ROOF-DEEP);const vec2 EYE=vec2(${STORM.map(num)});
 `;
 
 /**
@@ -623,108 +892,127 @@ void main(){
 const DROP = `uniform vec3 uCol;in vec4 vD;out vec4 o;
 void main(){float y=vD.y,s=y<0.?sqrt(max(1.-y*y,0.)):mix(1.,.12,pow(min(y/vD.z,1.),.6));if(abs(vD.x)>s||y>0.&&s*vD.w<.5)discard;o=vec4(uCol,1.);}`;
 
-/** The whole globe, storm and well in one quad: every pixel looks along its own ray. */
-const GLOBE =
-  ENG +
+// ---- The pictures drawn beforehand
+
+const SQUARE = `layout(location=0) in vec2 aP;out vec2 vP;void main(){vP=aP;gl_Position=vec4(aP,0.,1.);}`;
+/** Equal areas: a point at angle b from the middle lies 2 sin(b/2) out. */
+const LAY = `uniform sampler2D uFlat;uniform mat4 uAxes;in vec2 vP;out vec4 o;
+void main(){vec2 p=vP*${num(SPAN)};float r=min(dot(p,p),4.);vec3 g=mat3(uAxes)*vec3(p*sqrt(1.-r*.25),1.-r*.5);
+ o=textureLod(uFlat,vec2(.5+atan(g.z,g.x)/6.2831853,.5-asin(clamp(g.y,-1.,1.))/3.1415927),0.);}`;
+
+const ABOVE = `layout(location=0) in vec3 aP;uniform vec3 uX,uY,uZ;out vec3 vP;void main(){vP=vec3(dot(aP,uX),dot(aP,uY),dot(aP,uZ));gl_Position=vec4(vP.xy,0.,1.);}`;
+/** Only what is above the ground is in the way. */
+const CUT = `in vec3 vP;out vec4 o;void main(){if(vP.z<.016+sqrt(max(1.-dot(vP.xy,vP.xy),0.)))discard;o=vec4(0.);}`;
+const BLUR = `uniform sampler2D uSharp;in vec2 vP;out vec4 o;
+void main(){float s=0.;for(int i=0;i<16;i++){float a=float(i)*2.4,r=sqrt((float(i)+.5)/16.)*.0204;s+=textureLod(uSharp,vP*.5+.5+r*vec2(cos(a),sin(a)),0.).r;}o=vec4(s/16.);}`;
+
+// ---- The globe
+
+/** What the shaders of the globe share: the eye, the width of a pixel at distance 1, the sun, the inks, the spacing of the lines and the time. */
+const SCENE = PLACE + `uniform vec3 uX,uSun,uInk,uPap;uniform float uPix,uP,uT;in vec3 vP;out vec4 o;
+`;
+const SHELL = `layout(location=0) in vec3 aP;uniform mat4 uVP;out vec3 vP;void main(){vP=aP;gl_Position=uVP*vec4(aP,1.);}`;
+
+/** The edge of the air: a line a hair above the ground, thicker toward the sun. The ring it is drawn on is a little wider, and turned to face us. */
+const RING_OF_AIR = `layout(location=0) in vec2 aP;uniform mat4 uVP;uniform vec3 uX;uniform float uPix;out vec3 vP;
+void main(){
+ float far=length(uX),r=1.018+(aP.y-.5)*(.012+2.5*far*uPix),s=r/far;vec3 z=uX/far,x=normalize(cross(vec3(0.,1.,0.),z)),y=cross(z,x);
+ vP=r*(sqrt(1.-s*s)*(x*cos(aP.x)+y*sin(aP.x))+s*z);gl_Position=uVP*vec4(vP,1.);
+}`;
+const AIR =
+  SCENE +
+  `void main(){
+ vec3 d=normalize(vP-uX);float b=dot(uX,d),lim=sqrt(max(0.,dot(uX,uX)-b*b));
+ o=vec4(mix(uInk,uPap,clamp(.5+(abs(lim-1.018)-.0008-.0035*smoothstep(-.5,.7,dot(normalize(uX-d*b),uSun)))/(b*uPix),0.,1.)),1.);
+}`;
+
+const WELL =
   PLACE +
-  `
-uniform mat4 uVP,uL;uniform mat3 uG;uniform vec3 uMap,uX,uSun,uInk,uPap;uniform vec2 uC;uniform float uP,uT,uStir;
-uniform sampler2D uLand,uNoise;uniform highp sampler2D uSh;out vec4 o;
-
-// How much sunlight gets past the ribbon to a point on the ground. Soft at the edges.
-float veil(vec3 p){
- vec3 q=(uL*vec4(p,1.)).xyz*.5+.5;q.z-=.004;if(any(greaterThan(abs(q.xy-.5),vec2(.49))))return 1.;
- float s=0.;for(int i=0;i<16;i++){float a=float(i)*2.4,r=sqrt((float(i)+.5)/16.)*.02;s+=step(q.z,textureLod(uSh,q.xy+r*vec2(cos(a),sin(a)),0.).r);}
- return s/16.;
-}
-
-// The wall of the eye, from inside: billows of cloud wound down it like overlapping scales. Each hangs over the next and
-// over the turn below, so it is light at its brow and dark where it goes under another. The lines run round it.
-// A pixel covers w across the wall and dz down it; we fall down the middle, so that is exact.
-vec3 wall(vec3 p,float w,float dz){
- const float TURNS=4.2,N=6.3,LINES=8.,LOBES=8.,K=TURNS/(ROOF-DEEP);
- vec2 v=p.xy-EYE;float a=atan(v.y,v.x)-uT*.22;a-=TAU*floor(a/TAU+.5);
- vec2 q=vec2(a,(ROOF-p.z)*K),px=vec2(w/length(v),dz*K); // where we are, as angle and depth in turns, and how far a pixel goes
- // From the row above us down, and in each row from the last billow back: the first that covers us is the one we see.
- float row=floor(q.y-a/TAU)-1.,d=2.,dim=1.;vec2 e,R;
- for(int c=0;c<9&&d>1.;c++){
-  float y=a+TAU*(row+float(c/3)),j=floor(y*N/TAU)+1.-float(c%3);vec3 r=fract(sin(j*vec3(12.9898,78.233,37.719))*43758.5453);
-  R=vec2(TAU/N*mix(.8,1.1,r.x),mix(.8,1.25,r.x));e=(vec2(y,q.y)-vec2((j+.3+.4*r.y)*TAU/N,(j+.5)/N+.3*r.z-.15))/R;d=length(e);
-  if(d>1.34)continue; // too far off even to throw a shadow here
+  `layout(location=0) in vec2 aP;layout(location=1) in vec2 aJ;uniform mat4 uVP;uniform float uTurn;out vec3 vP;out vec2 vQ;flat out ivec2 vJ;
+void main(){
+ // Where the wall comes out of the ground: see brim().
+ vec2 u=vec2(cos(aP.x+uTurn),sin(aP.x+uTurn));float foot=HOLE-SLOPE*DEEP,A=1.+SLOPE*SLOPE,B=SLOPE*(dot(EYE,u)+foot),C=dot(EYE,EYE)+2.*foot*dot(EYE,u)+foot*foot-1.;
+ float z=min(ROOF-aP.y/K,(sqrt(B*B-A*C)-B)/A);
+ vP=vec3(EYE+u*(foot+SLOPE*z)*${num(1 / Math.cos(Math.PI / ROUND))},z);vQ=vec2(aP.x,(ROOF-z)*K);vJ=ivec2(aJ);gl_Position=uVP*vec4(vP,1.);
+}`;
+/**
+ * The wall of the eye, from inside: billows of cloud wound down it like
+ * overlapping scales. Each hangs over the next and over the turn below, so it
+ * is light at its brow and dark where it goes under another. The lines run
+ * round it.
+ */
+const WALL =
+  ENG +
+  SCENE +
+  `in vec2 vQ;flat in ivec2 vJ;uniform vec4 uB[${COUNT}];
+void main(){
+ const float LINES=8.,LOBES=8.;
+ // A pixel covers w across the wall and w over the slant down it; we fall down the middle, so that is exact.
+ // The mesh has flat sides. On along the ray by t, and we are on the round wall.
+ vec3 E=vP-uX,p=E/length(E);vec2 v=vP.xy-EYE,Q=vQ;float r=length(v),t=(HOLE+SLOPE*(vP.z-DEEP)-r)/(dot(v,p.xy)/r-SLOPE*p.z);E+=p*t;v+=p.xy*t;Q.y-=p.z*t*K;
+ float w=length(E)*uPix;vec2 px=w*vec2(1./r,K/(length(E.xy)/-E.z+SLOPE)); // in angle and in turns
+ // From the front billow back: the first that covers us is the one we see.
+ float d=2.,dim=1.;vec2 e=vec2(1.),R=e;
+ for(int c=0;c<8;c++){
+  int j=((c<4?vJ.x:vJ.y)>>(6*(c&3)))&63;if(j==63)break;
+  vec4 b=uB[j];vec2 q=Q-b.xy;q.x-=TAU*floor(q.x/TAU+.5);R=mix(vec2(${num(WIDTH[0])},${num(HEIGHT[0])}),vec2(${num(WIDTH[1])},${num(HEIGHT[1])}),b.z);e=q/R;d=length(e);
+  if(d>${num(SHADE)})continue; // too far off even to throw a shadow here
   // Puffs round its edge, deeper below, where we see them from above and they would look flat.
-  float x=2.*fract((atan(e.y,e.x)/TAU+r.z)*LOBES)-1.,k=e.y/d;d/=1.-mix(.13,.34,k*k)*(1.-sqrt((1.-x*x)*(1.-x*x)+.03))*smoothstep(.25,1.,d);
-  if(d>1.)dim=min(dim,(d-1.)*3.);
+  if(d>.25){float x=2.*fract((atan(e.y,e.x)/TAU+b.w)*LOBES)-1.,k=e.y/d;d/=1.-mix(.13,${num(PUFF)},k*k)*(1.-sqrt((1.-x*x)*(1.-x*x)+.03))*smoothstep(.25,1.,d);}
+  if(d<=1.)break;
+  dim=min(dim,(d-1.)*3.);
  }
- float h=LINES*R.y*(d-1.),g=LINES*R.y*length(e/R/length(e)*px);
- float t=mix(.04,1.,smoothstep(.1,.95,d)*smoothstep(-.4,.5,e.y)*smoothstep(0.,1.,dim))*(.775-.275*dot(normalize(v),normalize(uSun.xy)))*mix(1.,.3,smoothstep(.35,1.,q.y/TURNS));
+ float h=LINES*R.y*(d-1.),g=LINES*R.y*length(e/R*px)/length(e);
+ t=mix(.04,1.,smoothstep(.1,.95,d)*smoothstep(-.4,.5,e.y)*smoothstep(0.,1.,dim))*(.775-.275*dot(normalize(v),normalize(uSun.xy)))*mix(1.,.3,smoothstep(.35,1.,Q.y/TURNS));
  t*=1.-smoothstep(.2,.5,px.y*uP); // billows too small to draw stay dark
- return mix(uInk,uPap,eng(h,g,clamp(t,0.,1.),uP)*clamp(.5-h/g,0.,1.));
-}
+ o=vec4(mix(uInk,uPap,eng(h,g,clamp(t,0.,1.),uP)*clamp(.5-h/g,0.,1.)),1.);
+}`;
 
+/** Sea, land and, with STORM, the storm. */
+const GROUND =
+  ENG +
+  SCENE +
+  `uniform mat3 uG;uniform vec3 uPole;uniform float uLow,uStir,uCast;uniform sampler2D uLand,uVeil,uNoise;
 // The wind. Every engraved line carries its own train of gusts, blunt in front and long behind, so the lines themselves seem
-// to run: west in the trades, east nearer the poles, and round the storm against the clock. low is the storm's latitude.
-float wind(float h,float g,float lon,float low){
+// to run: west in the trades, east nearer the poles, and round the storm against the clock. uLow is the storm's latitude.
+float wind(float h,float g,float lon){
  float l=log2(max(g*uP,1e-9)),n=floor(l),s=exp2(n),x=h/s,j=2.*floor(x*.5+.5);
  if(abs(x-j)>.5+.5*(l-n))j=2.*floor(x*.5)+1.; // the line this pixel belongs to, as eng() draws them
- float y=j*s,lat=y/1.5,way=abs(lat)>.53||lat<low&&lat>low-.35?1.:-1.;
+ float y=j*s,lat=y/1.5,way=abs(lat)>.53||lat<uLow&&lat>uLow-.35?1.:-1.;
  vec2 r=fract(sin(y*vec2(917.3,431.7))*43758.5453);
  float u=way*lon*.9+r.x*9.-uT*(.25+.12*r.y),c=floor(u),q=fract(sin(c*12.9898+y*78.233)*43758.5453),z=(1.-u+c)/mix(.45,1.,q);
  return z<1.?smoothstep(0.,.12,z)*(1.-z)*(1.-z)*mix(.4,1.,fract(q*7.)):0.;
 }
-
-// The ground at n, seen along d, where a pixel is w wide: sea, land and storm.
-vec3 ground(vec3 n,vec3 d,float w){
- w/=max(-dot(n,d),.02);
- vec3 g=uG*n,pole=vec3(uG[0].y,uG[1].y,uG[2].y);
- vec3 map=textureLod(uLand,vec2(.5+atan(g.z,g.x)/TAU,.5-asin(clamp(g.y,-1.,1.))*2./TAU),log2(max(w*720./TAU,1.))).rgb;
- float light=smoothstep(-.1,.34,dot(n,uSun));if(light>0.)light*=mix(.3,1.,veil(n));
+void main(){
+ // The mesh only says where to look. The ray from uX along d meets the true ball at n, and a pixel there is w wide.
+ vec3 d=normalize(vP-uX);float b=dot(uX,d),D=b*b-dot(uX,uX)+1.,up=sqrt(max(D,0.)),far=-b-up,w=far*uPix/max(up,.02);vec3 n=uX+d*far;
+ float light=smoothstep(-.1,.34,dot(n,uSun));
+ if(light>0.)light*=1.-uCast*(1.-textureLod(uVeil,.5+.5*vec2(dot(n,vec3(${SUN_X.map(num)})),dot(n,vec3(${SUN_Y.map(num)}))),0.).r);
  // Where this is about the eye of the storm, as seen from rest.
- vec3 ax=vec3(EYE,ROOF);vec2 v=(n.xy-EYE)*(FAR-ROOF)/(FAR-n.z);float r=length(v);
- // The ground is cut along the parallels, thick over land and thin over sea, and the storm stirs them round with it.
- float a=uStir*exp(-pow(max(r-LIP,0.)/.2,1.3));vec3 m=n*cos(a)+cross(ax,n)*sin(a)+ax*dot(ax,n)*(1.-cos(a));
- float lat=asin(clamp(dot(m,pole),-1.,1.)),h=lat*1.5,gh=gr(h);
- vec3 e=vec3(ax.z,0.,-ax.x);float gust=wind(h,gh,atan(dot(m,e),dot(m,cross(e,pole))),asin(dot(ax,pole)));
- float shore=(map.r-.46)/max(fwidth(map.r),1e-4),coast=(map.b-.46)/max(fwidth(map.b),1e-4),glint=pow(max(dot(n,normalize(uSun-d)),0.),9.);
- float sea=(.02+.24*glint+.6*gust*smoothstep(.05,.35,-dot(n,d)))*light*clamp(.5-coast-uP*.3,0.,1.); // it stops short of the coast, so that is crisp; lakes stay black
- // Hills show only where the lines are fine enough to draw them. Land keeps a little light at night, so its shape is never lost.
- float land=clamp(.85+1.1*(map.g-.502)*smoothstep(.022,.013,w*uP),.2,1.)*max(light,.15);
- vec3 c=mix(uInk,uPap,mix(eng(h,gh,sea,uP),eng(h,gh,land,uP),clamp(shore+.5,0.,1.)));
- if(r>.6)return c;
- // The storm: a round core and two long arms, on the ribbon's own spiral. ph is the angle round an arm, x how far out we are.
+ vec2 v=(n.xy-EYE)*(FAR-ROOF)/(FAR-n.z);float r=length(v);
+#ifdef STORM
+ // A round core and two long arms, on the ribbon's own spiral. ph is the angle round an arm, x how far out we are.
  float lr=log(max(r,1e-4)),ph=atan(v.y,v.x)+lr/WIND-uT*.64,x=(lr-log(LIP))/.6,ld=log2(max(w/max(r,1e-3)/TAU*128.,1.));vec2 q=vec2(ph/TAU,lr*.32+uT*.06);
  float n1=textureLod(uNoise,q*2.,ld+1.).x,n2=textureLod(uNoise,q*vec2(6.,5.)+.37+n1*.15,ld+2.5).x,n3=textureLod(uNoise,q*vec2(16.,13.)+.71+n2*.1,ld+3.9).x;
- float rim=.67+.25*cos(2.*ph)+.315*n1-.1575-x,body=rim+.23*n2+.155*n3-.1925,fb=max(fwidth(body),1e-5);
+ float rim=.67+.25*cos(2.*ph)+.315*n1-.1575-x,body=rim+.23*n2+.155*n3-.1925,fb=max(fwidth(body),1e-5),gap=clamp((rim+.17)/max(fwidth(rim),1e-5)+.5,0.,1.);
  // Its arms are rolls of cloud, light on the side of the sun, torn by streaks, over a calm dark edge where they lift off the sea.
  vec2 u=v/max(r,1e-4),s=(u/WIND+vec2(-u.y,u.x))/max(r,1e-4)*8./TAU;float gs=length(vec2(dot(s,dFdx(v)),dot(s,dFdy(v))));
  float t=.86+.34*sin(2.*ph)*dot(u,normalize(uSun.xy))*smoothstep(0.,.4,x)-.75*smoothstep(.5,.85,n3*.6+n2*.4);
- c=mix(c,uInk,clamp((rim+.17)/max(fwidth(rim),1e-5)+.5,0.,1.));
- return mix(c,mix(uInk,uPap,eng(ph*8./TAU,gs,clamp(t,.12,1.)*light,uP)),clamp(body/fb+.5,0.,1.));
-}
-
-void main(){
- vec2 q=(gl_FragCoord.xy-uC)*uMap.z;vec3 d=normalize(vec3(uMap.x*q.x-uMap.y*q.y,uMap.y*q.x+uMap.x*q.y,-1.));
- // The ray from uX along d meets the ground at n, unless we are under it already, down the well.
- float b=dot(uX,d),xx=dot(uX,uX),D=b*b-xx+1.;bool above=xx>1.,hit=D>0.&&(b<0.||!above);
- vec3 n=above?uX+d*(-b-sqrt(max(D,0.))):uX,at=n,col=uInk;
- // lip is 0 in the opening of the well and 1 on the ground around it.
- vec2 v=n.xy-EYE;float r0=HOLE+SLOPE*(n.z-DEEP),k=length(v)-r0,lip=above?clamp(k/max(fwidth(k),1e-6)+.5,0.,1.):0.;
- if(hit&&lip<1.){
-  // On down the cone to its wall, or to just behind the way out.
-  float r1=SLOPE*d.z,A=dot(d.xy,d.xy)-r1*r1,B=dot(v,d.xy)-r0*r1,C=min(dot(v,v)-r0*r0,0.),t=A>1e-7?(-B+sqrt(max(B*B-A*C,0.)))/A:1e3;
-  at=n+d*t;if(at.z<DEEP)at=n+d*((DEEP-n.z)/d.z+.02);
-  float w=distance(at,uX)*uMap.z;col=wall(at,w,w/(length(d.xy)/-d.z+SLOPE));
+#endif
+ // The ground is cut along the parallels, thick over land and thin over sea, and the storm stirs them round with it. m is n along the storm's axes.
+ float a=uStir*exp(-pow(max(r-LIP,0.)/.2,1.3)),ca=cos(a),sa=sin(a);vec3 m=vec3(dot(n,vec3(${ACROSS.map(num)})),n.y,dot(n,vec3(${UP.map(num)})));m.xy=vec2(m.x*ca-m.y*sa,m.x*sa+m.y*ca);
+ float h=asin(clamp(dot(m,uPole),-1.,1.))*1.5,gh=gr(h);
+ vec3 g=uG*n,map=textureLod(uLand,.5+g.xy*inversesqrt(max(.5+.5*g.z,1e-4))*${num(0.5 / SPAN)},log2(max(w*200.,1.))).rgb; // equal areas, see LAY
+ float shore=clamp((map.r-.46)/max(fwidth(map.r),1e-4)+.5,0.,1.),coast=(map.b-.46)/max(fwidth(map.b),1e-4),tone=0.;
+ if(shore<1.&&light>0.){ // the sea stops short of the coast, so that is crisp; lakes stay black
+  float glint=max(dot(n,normalize(uSun-d)),0.),g3=glint*glint*glint,gust=wind(h,gh,atan(m.x,m.z*uPole.y-m.y*uPole.z));
+  tone=eng(h,gh,(.02+.24*g3*g3*g3+.6*gust*smoothstep(.05,.35,up))*light*clamp(.5-coast-uP*.3,0.,1.),uP)*(1.-shore);
  }
- if(!hit||lip>0.){
-  // The edge of the air: a line a hair above the ground, thicker toward the sun.
-  float lim=sqrt(max(0.,xx-b*b)),w=-b*uMap.z,air=clamp(.5-(abs(lim-1.018)-.0008-.0035*smoothstep(-.5,.7,dot(normalize(uX-d*b),uSun)))/w,0.,1.);
-  if(!hit&&air<=0.)discard;
-  vec3 s=mix(uInk,uPap,air);
-  if(hit){
-   s=mix(col,mix(s,ground(n,d,distance(n,uX)*uMap.z),clamp((1.-lim)/w+.5,0.,1.)),lip);
-   if(lip>.5)at=n;
-  }else at=uX-d*b;
-  col=s;
- }
- vec4 c=uVP*vec4(at,1.);gl_FragDepth=clamp(c.z/c.w*.5+.5,0.,1.);
- o=vec4(col,1.);
+ // Hills show only where the lines are fine enough to draw them. Land keeps a little light at night, so its shape is never lost.
+ if(shore>0.)tone+=eng(h,gh,clamp(.85+1.1*(map.g-.502)*smoothstep(.022,.013,w*uP),.2,1.)*max(light,.15),uP)*shore;
+#ifdef STORM
+ tone=mix(tone*(1.-gap),eng(ph*8./TAU,gs,clamp(t,.12,1.)*light,uP),clamp(body/fb+.5,0.,1.));
+#endif
+ float lim=sqrt(max(0.,dot(uX,uX)-b*b));tone*=clamp((1.-lim)/(-b*uPix)+.5,0.,1.);
+ o=vec4(mix(uInk,uPap,tone),1.);
 }`;

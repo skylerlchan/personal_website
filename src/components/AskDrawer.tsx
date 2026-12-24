@@ -90,6 +90,8 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
   const fails = useRef(0);
   const abort = useRef<AbortController | null>(null);
   const raf = useRef(0);
+  /** Counts the questions, so that an answer still on its way after a reset is dropped. */
+  const run = useRef(0);
   const buffer = useRef("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -149,7 +151,11 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
     setDraft("");
     setBusy(true);
     const next: Turn[] = [...turns, { role: "user", content: q }];
-    setTurns([...next, { role: "assistant", content: "" }]);
+    const mine = ++run.current;
+    const say = (content: string) => {
+      if (mine === run.current) setTurns([...next, { role: "assistant", content }]);
+    };
+    say("");
 
     const ctrl = new AbortController();
     abort.current = ctrl;
@@ -167,7 +173,7 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
         // The site's own refusals are written for a reader. A crash page from the host is not.
         const own = res.status < 500 || res.status === 503;
         const why = (own && (await res.text().catch(() => ""))) || FAILURES[fails.current++ % FAILURES.length];
-        setTurns([...next, { role: "assistant", content: why }]);
+        say(why);
         setDraft(q);
         return;
       }
@@ -180,7 +186,7 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
         if (!raf.current) {
           raf.current = requestAnimationFrame(() => {
             raf.current = 0;
-            setTurns([...next, { role: "assistant", content: buffer.current }]);
+            say(buffer.current);
           });
         }
       }
@@ -188,21 +194,21 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
       raf.current = 0;
       // A stream that closed with nothing in it must still say something.
       const finalText = buffer.current.trim() ? buffer.current : "I would rather not answer that one. Ask me about his work?";
-      setTurns([...next, { role: "assistant", content: finalText }]);
+      say(finalText);
       fails.current = 0;
     } catch (err) {
       cancelAnimationFrame(raf.current);
       raf.current = 0;
       if ((err as Error)?.name === "AbortError") {
-        setTurns([...next, { role: "assistant", content: buffer.current }]);
+        say(buffer.current);
       } else {
-        setTurns([...next, { role: "assistant", content: FAILURES[fails.current++ % FAILURES.length] }]);
+        say(FAILURES[fails.current++ % FAILURES.length]);
         setDraft(q);
       }
     } finally {
       abort.current = null;
       setBusy(false);
-      inputRef.current?.focus();
+      if (window.matchMedia("(pointer: fine)").matches) inputRef.current?.focus(); // on a phone the keyboard would cover the answer
     }
   }
 
@@ -225,6 +231,8 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
             <button
               type="button"
               onClick={() => {
+                run.current++;
+                stop();
                 setTurns([]);
                 session.current = null;
               }}

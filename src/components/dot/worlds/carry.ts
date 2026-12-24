@@ -232,17 +232,16 @@ void main(){
 function copies(o: Geo, count: number, fn: () => void, own = false) {
   const [v0, i0, n0] = [o.v.length, o.i.length, o.n];
   fn();
-  const V = o.v.slice(v0);
-  const I = o.i.slice(i0);
+  const { v, i } = o;
+  const [v1, i1] = [v.length, i.length];
   const n = o.n - n0;
   for (let q = 1; q < count; q++) {
     const a = own ? 0 : (TAU * q) / count;
-    const [c, s] = [Math.cos(a), Math.sin(a)];
-    for (let k = 0; k < V.length; k += 10) {
-      const [x, y, z, l, m, w, h, r, part, mat] = V.slice(k, k + 10);
-      o.v.push(c * x - s * y, s * x + c * y, z, c * l - s * m, s * l + c * m, w, h, r, own ? part + q : part, mat);
-    }
-    for (const k of I) o.i.push(k + q * n);
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    const bone = own ? q : 0;
+    for (let k = v0; k < v1; k += 10) v.push(c * v[k] - s * v[k + 1], s * v[k] + c * v[k + 1], v[k + 2], c * v[k + 3] - s * v[k + 4], s * v[k + 3] + c * v[k + 4], v[k + 5], v[k + 6], v[k + 7], v[k + 8] + bone, v[k + 9]);
+    for (let k = i0; k < i1; k++) i.push(i[k] + q * n);
     o.n += n;
   }
 }
@@ -262,7 +261,7 @@ function mint(g: Gfx): Mesh {
   o.lathe([[FACE, HOLE + 0.03], [FACE, HOLE]], id, B.coin, M.plain, 128);
   o.lathe([[FACE, HOLE], [PLATE, HOLE, 1], [PLATE, 0]], id, B.coin, M.dark, 128);
   const ball = [0, 0.6, 1.1, Math.PI / 2].map((a) => [0.038 * Math.sin(a), 0.038 * Math.cos(a)] as const);
-  copies(o, 44, () => o.lathe(ball, m4.T((HOLE + 0.9) / 2, 0, FACE - 0.02), B.coin, M.plain, 24));
+  copies(o, 44, () => o.lathe(ball, m4.T((HOLE + 0.9) / 2, 0, FACE - 0.02), B.coin, M.plain, 16));
   // Reeds are lines cut across the edge, so they thin out as it turns from the light. Six units around: the lines meet where the ring closes.
   const n = 128;
   for (let i = 0; i <= n; i++) {
@@ -647,12 +646,31 @@ export class Carry extends World {
   portal(): Portal {
     // The full opening for whoever taps it, and through M only as much of it as has opened.
     const m = m4.mul(this.St, m4.T(-this.off, 1, FACE));
-    return { p: [m[12], m[13], m[14]], r: HOLE, M: m4.all(m, m4.T(...this.iris(), 0), m4.S(HOLE * this.open)) };
+    return { p: [m[12], m[13], m[14]], r: HOLE, M: m4.all(m, m4.T(...this.iris(), 0), m4.S(HOLE * this.open)), shut: !this.open };
   }
 
   /** The middle of the opening. It starts where the planet hangs behind it, a little low, and ends as the middle of the coin. */
   private iris(): V2 {
     return [0, -0.3 * HOLE * (1 - this.open)];
+  }
+
+  /** The payments that can be seen, as a run of their mesh. They lie in one long row, and most of it is off the screen or behind us. */
+  private inSight(vp: M4) {
+    const { bones: b, pays } = this;
+    const r = 1.6 * PAY; // with room for the outline
+    const wide = 1 + Math.hypot(vp[0], vp[4], vp[8]);
+    let from = PAYS;
+    let to = 0;
+    for (let i = 0; i < PAYS; i++) {
+      const o = (B.pay + i) * 16 + 12;
+      const at = (row: number) => vp[row] * b[o] + vp[row + 4] * b[o + 1] + vp[row + 8] * b[o + 2] + vp[row + 12];
+      const w = at(3);
+      if (w < -r || Math.abs(at(0)) > w + r * wide) continue;
+      from = Math.min(from, i);
+      to = i + 1;
+    }
+    const each = pays.n / PAYS;
+    return to ? { first: from * each, count: (to - from) * each } : null;
   }
 
   draw(v: View) {
@@ -666,8 +684,11 @@ export class Carry extends World {
     g.draw(this.sign);
     k.solid(this.tape!, o);
     k.halo(this.drum, o, 2.5 * dpr, INK);
-    k.solid(this.pays, o);
-    k.halo(this.pays, o, 1.5 * dpr, INK);
+    const some = this.inSight(o.vp);
+    if (some) {
+      k.solid(this.pays, { ...o, ...some });
+      k.halo(this.pays, { ...o, ...some }, 1.5 * dpr, INK);
+    }
     k.solid(this.road!, o);
     if (this.arrive < 1) k.solid(this.slack.mesh, o);
     // A line of bare ground around the coin, so that black never runs into black. It lies just before the ranges.

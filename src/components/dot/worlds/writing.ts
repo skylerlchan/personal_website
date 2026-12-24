@@ -1,8 +1,7 @@
 import { ENG } from "../engrave";
-import { Geo, LAYOUT } from "../geo";
-import type { Gfx, Mesh } from "../gl";
-import { clamp, mix, relax, spline, ss, v3, type RGB, type V2, type V3 } from "../math";
-import type { Cam, View } from "../world";
+import type { Gfx, Mesh, Prog } from "../gl";
+import { clamp, mix, relax, spline, ss, TAU, v3, type RGB, type V2, type V3 } from "../math";
+import type { View } from "../world";
 import { PEN } from "./data";
 
 /**
@@ -48,40 +47,74 @@ export type Stroke = {
 };
 export type Ink = Mesh & { run: number; lead: number };
 
+/** Farthest a stroke may stray from its curve, px. */
+const TOL = 0.04;
+/** Points around a stroke, and rings from pole to pole of a bead. */
+const NV = 14;
+const BEAD = 12;
+/** Rings of the round end of a stroke: how far out along it, in radii. */
+const CAP = [1, 0.92, 0.7, 0.38];
+const COS = Array.from({ length: NV + 1 }, (_, j) => Math.cos((TAU * j) / NV));
+const SIN = Array.from({ length: NV + 1 }, (_, j) => Math.sin((TAU * j) / NV));
+
 /** Strokes to tubes. f is the height of the resting eye. */
-export function inkMesh(g: Gfx, list: Stroke[], f: number, nv = 14): Ink {
-  const geo = new Geo();
+export function inkMesh(g: Gfx, list: Stroke[], f: number, em: number): Ink {
+  const v: number[] = [];
+  const e: number[] = [];
+  /** A ring around c, square to the axis T. lean is how far its normals tip along the axis, end and at what the shader needs: how round, and the length of line so far. */
+  const ring = (c: V3, T: V3, N: V3, r: number, lean: number, end: number, at: number) => {
+    const B = v3.cross(T, N);
+    const up = Math.sqrt(1 - lean * lean);
+    for (let j = 0; j <= NV; j++) {
+      const x = N[0] * COS[j] + B[0] * SIN[j];
+      const y = N[1] * COS[j] + B[1] * SIN[j];
+      const z = N[2] * COS[j] + B[2] * SIN[j];
+      v.push(c[0] + x * r, c[1] + y * r, c[2] + z * r, x * up + T[0] * lean, y * up + T[1] * lean, z * up + T[2] * lean, j / NV, end, at);
+    }
+  };
+  /** Triangles between the rings from vertex `from` on, facing out. */
+  const skin = (from: number) => {
+    for (let p = from; p + NV + 1 < v.length / 9; p++) {
+      const o = p + NV + 1;
+      if ((p - from) % (NV + 1) < NV) e.push(p, p + 1, o, p + 1, o + 1, o);
+    }
+  };
   let run = 0;
   let lead = 0;
   for (const s of list) {
     const n = s.pts.length - 1;
-    const lam = s.lam ?? (() => 1);
-    const P: V3[] = s.free
-      ? (s.pts as V3[])
-      : (s.pts as V2[]).map(([x, y], i) => {
-          const l = lam(i / n);
-          return [x * l, y * l, f * (1 - l)];
-        });
-    const from = geo.n;
-    geo.tube(P, (t) => s.r(t) * (s.free ? 1 : lam(t)), 0, 0, nv);
-    // Per vertex: how round the end is there, and how much line was written before it.
-    for (let i = from; i < geo.n; i++) {
-      const q = Math.floor((i - from) / (nv + 1));
-      const e = Math.min(q, n + 8 - q);
-      geo.v[i * 10 + 8] = e < 4 ? [1, 0.92, 0.7, 0.38][Math.max(0, e)] : 0;
-      geo.v[i * 10 + 9] = run;
+    const P: V3[] = [];
+    const R: number[] = [];
+    const S = [0];
+    for (let i = 0; i <= n; i++) {
+      const p = s.pts[i];
+      const l = s.free ? 1 : (s.lam?.(i / n) ?? 1);
+      P.push(s.free ? (p as V3) : [p[0] * l, p[1] * l, f * (1 - l)]);
+      R.push(s.r(i / n) * l);
+      if (i) S.push(S[i - 1] + v3.len(v3.sub(P[i], P[i - 1])));
     }
-    const at = run;
-    for (let i = 1; i <= n; i++) {
-      run += v3.len(v3.sub(P[i], P[i - 1]));
-      if (i === s.lead) lead = run;
+    if (s.lead) lead = run + S[s.lead];
+    const T = P.map((_, i) => v3.norm(v3.sub(P[Math.min(n, i + 1)], P[Math.max(0, i - 1)])));
+    let N = v3.norm(v3.cross(T[0], Math.abs(T[0][2]) < 0.9 ? [0, 0, 1] : [0, 1, 0]));
+    const from = v.length / 9;
+    // The pen is timed by the skin of the tube, which in a tight turn is longer than the line inside it.
+    let at = run + 1.55 * R[0];
+    for (const a of CAP) ring(v3.sub(P[0], v3.mul(T[0], R[0] * a)), T[0], N, R[0] * Math.sqrt(1 - a * a), -a, a, at - 1.55 * R[0] * a);
+    let kept = 0;
+    for (let i = 0; i <= n; i++) {
+      const was = N;
+      N = v3.norm(v3.sub(N, v3.mul(T[i], v3.dot(N, T[i]))));
+      if (i) at += skinned(v3.sub(P[i], P[i - 1]), T[i - 1], was, R[i - 1], T[i], N, R[i]);
+      if (i && i < n && i !== s.lead && fits(P, R, kept, i + 1, f, em)) continue;
+      ring(P[i], T[i], N, R[i], 0, 0, at);
+      kept = i;
     }
+    for (const a of [...CAP].reverse()) ring(v3.add(P[n], v3.mul(T[n], R[n] * a)), T[n], N, R[n] * Math.sqrt(1 - a * a), a, a, at + 1.55 * R[n] * a);
+    skin(from);
     // A bead where the pen turns back on itself, so the tube does not pinch.
     let last = -9;
     for (let i = 3; i < n - 3; i++) {
-      const a = v3.norm(v3.sub(P[i], P[i - 3]));
-      const b = v3.norm(v3.sub(P[i + 3], P[i]));
-      if (v3.dot(a, b) >= 0.1 || i - last <= 5) continue;
+      if (i - last <= 5 || v3.dot(v3.norm(v3.sub(P[i], P[i - 3])), v3.norm(v3.sub(P[i + 3], P[i]))) >= 0.1) continue;
       last = i;
       let m = i;
       let best = 2;
@@ -92,16 +125,45 @@ export function inkMesh(g: Gfx, list: Stroke[], f: number, nv = 14): Ink {
           m = k;
         }
       }
-      const r = s.r(m / n) * (s.free ? 1 : lam(m / n)) * 1.02;
-      const b1 = geo.n;
-      geo.sq([r, r, r], 2, 2, 0, 0, (p) => v3.add(P[m], p), 12, nv);
-      for (let i = b1; i < geo.n; i++) {
-        geo.v[i * 10 + 8] = 1;
-        geo.v[i * 10 + 9] = at + ((run - at) * m) / n - r;
+      const r = R[m] * 1.02;
+      const bead = v.length / 9;
+      for (let k = 0; k <= BEAD; k++) {
+        const x = -Math.cos((Math.PI * k) / BEAD);
+        ring([P[m][0] + r * x, P[m][1], P[m][2]], [1, 0, 0], [0, 1, 0], r * Math.sqrt(1 - x * x), x, 1, run + (S[n] * m) / n + r * x);
       }
+      skin(bead);
     }
+    run += S[n];
   }
-  return Object.assign(g.mesh(geo.v, geo.i, LAYOUT), { run, lead });
+  return Object.assign(g.mesh(v, e, [3, 3, 3]), { run, lead });
+}
+
+/** Mean way from a ring to the next one, d apart, over the skin between them. */
+function skinned(d: V3, T0: V3, N0: V3, r0: number, T1: V3, N1: V3, r1: number) {
+  const B0 = v3.cross(T0, N0);
+  const B1 = v3.cross(T1, N1);
+  let sum = 0;
+  for (let j = 0; j < NV; j += 2) {
+    const way = (k: number) => d[k] + (N1[k] * COS[j] + B1[k] * SIN[j]) * r1 - (N0[k] * COS[j] + B0[k] * SIN[j]) * r0;
+    sum += Math.hypot(way(0), way(1), way(2));
+  }
+  return (sum * 2) / NV;
+}
+
+/** Whether the line can go straight from point a to point b without anyone seeing it. We come close to what is near the eye and near the dot, so it has to be truer there. */
+function fits(P: V3[], R: number[], a: number, b: number, f: number, em: number) {
+  if (b - a > 24) return false;
+  const [x, y, z] = P[a];
+  const d = v3.sub(P[b], P[a]);
+  const l = v3.dot(d, d) || 1;
+  const near = Math.min(1 - z / f, Math.hypot(x, y) / em);
+  const most = TOL * clamp(near, 0.1, 1);
+  for (let i = a + 1; i < b; i++) {
+    const q = v3.sub(P[i], P[a]);
+    const k = clamp(v3.dot(q, d) / l);
+    if (Math.abs(R[i] - mix(R[a], R[b], k)) > most || v3.len(v3.sub(q, v3.mul(d, k))) > most) return false;
+  }
+  return true;
 }
 
 /** The last stroke of the pen: from the end of the word, along P, over the rim of the dot and down behind the paper. u is the side it comes in from. */
@@ -150,22 +212,45 @@ export const gulp = (t: number, still: number) => {
   return 1 + 0.11 * Math.exp(-u * u) * still;
 };
 
-/** Programs for the written pages. */
-export function pagePrograms(g: Gfx) {
-  /** The paper, with the rings of a logarithmic spiral around the dot where uK lets them show. */
+/**
+ * A logarithmic spiral of eight arms around the origin, engraved. The same
+ * lines as eng() draws, but for a spiral the line spacing on screen follows
+ * from log r alone, which it needs anyway: one logarithm instead of two, no
+ * lengths and no divisions. uC is that spacing at r = 1, uP the pitch.
+ */
+const SPIRAL = `
+uniform float uC,uP,uFlow;
+float spiral(vec2 q,float t,float lift){
+ float L=.5*log2(max(dot(q,q),1e-8)),l=uC-L,n=floor(l),f=l-n;
+ float x=(2.7725887*L+atan(q.y,q.x)*1.2732395+uFlow)*exp2(-n)+lift; // 4 ln 2 and 8 / 2 pi
+ float e=abs(x-2.*floor(x*.5+.5)),H=min(e,1.-e+f);
+ float k=H<f?1.:2.,F=H<f?H:2.*H-f,w=k*exp2(f)/uP;
+ return clamp((t*(1.+w)-.5*w-F)/w+.5,0.,1.);
+}
+`;
+/** The part of the paper that has rings on it, as a mesh: spokes, and circles from just inside the rim of the dot outwards. */
+const SPOKES = 64;
+const CIRCLES = 40;
+
+type Programs = { paper: Prog; tube: Prog; cast: Prog; rings: Mesh };
+const made = new WeakMap<Gfx, Programs>();
+/** What it takes to draw a written page. The first and the last page share it. */
+export function pagePrograms(g: Gfx): Programs {
+  const got = made.get(g);
+  if (got) return got;
+  /**
+   * The paper where it is more than its ground: the spiral around the dot, as
+   * far out as it shows. How strongly it shows changes slowly, so that is
+   * worked out per vertex.
+   */
   const paper = g.program(
-    `layout(location=0) in vec2 aP;uniform vec4 uBox;void main(){gl_Position=vec4(mix(uBox.xy,uBox.zw,aP*.5+.5),.99999,1.);}`,
-    ENG +
-      `
-uniform vec4 uMap;uniform vec2 uCen,uX;uniform vec3 uGround,uLine;uniform float uP,uR,uK,uFlow,uPulse,uPk;out vec4 o;
+    `layout(location=0) in vec2 aP;uniform mat4 uVP;uniform float uR,uFar,uK,uPulse,uPk;out vec2 vQ;out float vT;
 void main(){
- vec2 q=(gl_FragCoord.xy-uCen)*uMap.z;q=vec2(uMap.x*q.x-uMap.y*q.y,uMap.y*q.x+uMap.x*q.y)+uX;
- float r=length(q),a=atan(q.y,q.x);
- float A=4.,h=A*log(max(r,1e-4))+a*8./6.2831853+uFlow,g=length(vec2(A,8./6.2831853))/max(r,1e-4)*uMap.z;
- float x=r/uR,lx=log(max(x,1.));float t=uK*exp(-pow(max(x-1.,0.)/3.2,.9))*(.55+.45*cos(a-2.2));
- float pu=(lx-uPulse)/.34;t+=uPk*exp(-pu*pu)*exp(-lx*.95)*step(uPulse,3.4);
- o=vec4(mix(uGround,uLine,eng(h,g,t,uP)),1.);
+ float lx=mix(-.03,uFar,aP.y),x=exp(lx);vQ=uR*x*vec2(cos(aP.x),sin(aP.x));gl_Position=uVP*vec4(vQ,0.,1.);
+ float pu=(lx-uPulse)/.34;
+ vT=uK*exp(-pow(max(x-1.,0.)/3.2,.9))*(.55+.45*cos(aP.x-2.2))+uPk*exp(-pu*pu-max(lx,0.)*.95);
 }`,
+    SPIRAL + `in vec2 vQ;in float vT;uniform vec3 uGround,uLine;out vec4 o;void main(){o=vec4(mix(uGround,uLine,spiral(vQ,vT,0.)),1.);}`,
   );
   /**
    * Round strokes, engraved along their length; near the lens they thin out
@@ -174,14 +259,14 @@ void main(){
    */
   const tube = g.program(
     `
-layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=2) in vec4 aH;
-uniform mat4 uVP;out vec3 vP,vN;out vec2 vH;out float vS,vC;void main(){vP=aP;vN=aN;vH=aH.xy;vC=aH.z;vS=aH.w+aH.x;gl_Position=uVP*vec4(aP,1.);}`,
+layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=2) in vec3 aH;
+uniform mat4 uVP;out vec3 vP,vN;out float vA,vC,vS;void main(){vP=aP;vN=aN;vA=aH.x;vC=aH.y;vS=aH.z;gl_Position=uVP*vec4(aP,1.);}`,
     ENG +
       `
-in vec3 vP,vN;in vec2 vH;in float vS,vC;uniform vec3 uEye,uKey,uGround,uLine,uFirst;uniform float uP,uNear,uW,uGl,uReach,uTurn;out vec4 o;
+in vec3 vP,vN;in float vA,vC,vS;uniform vec3 uEye,uKey,uGround,uLine,uFirst;uniform float uP,uNear,uW,uGl,uReach,uTurn;out vec4 o;
 void main(){if(vS>uReach)discard;vec3 N=normalize(vN),E=uEye-vP;float D=length(E);E/=D;float nv=dot(N,E);
  if(vP.z<-.02)discard; // behind the paper
- float k=dot(N,uKey),h=vH.y*16.,g=gr(h),big=smoothstep(.55,.06,g);float t=smoothstep(mix(-.35,-.55,big),mix(.45,.98,big),k);t=mix(t,1.,smoothstep(0.,.5,vC)*(1.-big));
+ float k=dot(N,uKey),h=vA*16.,g=gr(h),big=smoothstep(.55,.06,g);float t=smoothstep(mix(-.35,-.55,big),mix(.45,.98,big),k);t=mix(t,1.,smoothstep(0.,.5,vC)*(1.-big));
  float gz=(vS-uGl)/uW;t-=(gz>0.?exp(-gz*gz*9.):exp(-gz*gz))*mix(.62,.3,big);
  float c=eng(h,g,t,uP);
  float bl=1.-smoothstep(.0,1.,D/uNear),al=smoothstep(0.,.02+bl*1.1,nv)*smoothstep(.02,.18,D/uNear);if(al<.004)discard;
@@ -189,23 +274,34 @@ void main(){if(vS>uReach)discard;vec3 N=normalize(vN),E=uEye-vP;float D=length(E
   );
   /** Their shadow, slid down the light onto the paper. */
   const cast = g.program(
-    `layout(location=0) in vec3 aP;layout(location=2) in vec4 aH;uniform mat4 uVP;uniform vec3 uL;out float vZ,vS;void main(){vS=aH.w+aH.x;vec4 p=vec4(aP,1.);vZ=p.z/uL.z;p.xy=p.xy*uL.z/max(uL.z-p.z,uL.z*.4)+uL.xy*p.z;p.z=0.;gl_Position=uVP*p;}`,
-    ENG +
-      `
-uniform vec4 uMap;uniform vec2 uCen,uX;uniform vec3 uGround,uLine;uniform float uP,uTone,uReach;in float vZ,vS;out vec4 o;
-void main(){if(vZ<0.||vZ>.42||vS>uReach)discard;vec2 q=(gl_FragCoord.xy-uCen)*uMap.z;q=vec2(uMap.x*q.x-uMap.y*q.y,uMap.y*q.x+uMap.x*q.y)+uX;
- float r=length(q),h=4.*log(max(r,1e-4))+atan(q.y,q.x)*8./6.2831853,g=length(vec2(4.,8./6.2831853))/max(r,1e-4)*uMap.z;
- o=vec4(mix(uGround,uLine,eng(h+.5*exp2(floor(log2(g*uP))),g,uTone*(1.-smoothstep(.1,.42,vZ)),uP)),1.);}`, // the higher the line, the fainter
+    `layout(location=0) in vec3 aP;layout(location=2) in vec3 aH;uniform mat4 uVP;uniform vec3 uL;out vec2 vQ;out float vZ,vS;
+void main(){vS=aH.z;vZ=aP.z/uL.z;vQ=aP.xy*uL.z/max(uL.z-aP.z,uL.z*.4)+uL.xy*aP.z;gl_Position=uVP*vec4(vQ,0.,1.);}`,
+    SPIRAL +
+      `in vec2 vQ;in float vZ,vS;uniform vec3 uGround,uLine;uniform float uTone,uReach;out vec4 o;
+void main(){if(vZ<0.||vZ>.42||vS>uReach)discard;o=vec4(mix(uGround,uLine,spiral(vQ,uTone*(1.-smoothstep(.1,.42,vZ)),.5)),1.);}`, // the higher the line, the fainter
   );
-  return { paper, tube, cast };
+  const v: number[] = [];
+  const e: number[] = [];
+  for (let c = 0; c <= CIRCLES; c++) for (let a = 0; a <= SPOKES; a++) v.push((a / SPOKES) * TAU, c / CIRCLES);
+  for (let c = 0; c < CIRCLES; c++)
+    for (let a = 0; a < SPOKES; a++) {
+      const i = c * (SPOKES + 1) + a;
+      const o = i + SPOKES + 1;
+      e.push(i, o, i + 1, i + 1, o, o + 1);
+    }
+  const all = { paper, tube, cast, rings: g.mesh(v, e, [2]) };
+  made.set(g, all);
+  return all;
 }
 
-/** Screen pixel to paper point, for the shaders above. */
-const pageMap = (g: Gfx, cam: Cam) => ({
-  uMap: [Math.cos(cam.psi), Math.sin(cam.psi), cam.X[2] / cam.f / g.dpr, 0],
-  uCen: [cam.c[0] * g.dpr, (g.H - cam.c[1]) * g.dpr],
-  uX: [cam.X[0], cam.X[1]],
-});
+/** Strength of the pulse on the paper. */
+const PULSE = 0.34;
+/** Tone below which no line would show. */
+const FAINT = 4e-4;
+/** How far out rings of strength k can be seen, as the log of the distance in radii of the dot. */
+const seen = (k: number) => (k > FAINT ? Math.log(1 + 3.2 * Math.log(k / FAINT) ** (1 / 0.9)) : 0);
+/** The same for the pulse at p, of strength k. */
+const seenPulse = (k: number, p: number) => (p < 3.4 ? p + 0.34 * Math.sqrt(Math.max(0, Math.log(k / FAINT) - 0.95 * Math.max(0, p))) : 0);
 
 export type Sheet = {
   ink: Ink;
@@ -227,22 +323,29 @@ export type Sheet = {
   fall: V2;
   key: V3;
 };
-/** Draw a written page. */
-export function drawSheet(g: Gfx, p: ReturnType<typeof pagePrograms>, v: View, f: number, s: Sheet) {
+/** Draw a written page. The ground is already there. */
+export function drawSheet(g: Gfx, p: Programs, v: View, f: number, s: Sheet) {
   const { gl } = g;
-  const map = pageMap(g, v.cam);
   const G = gleam(s.t, s.ink, s.em);
-  gl.depthFunc(gl.ALWAYS);
-  g.use(p.paper, { ...map, uBox: v.box, uGround: s.ground, uLine: s.rings, uP: g.pitch(4.4), uR: s.dot, uK: s.speed, uFlow: s.t * 0.045, uPulse: G.fall, uPk: 0.34 });
-  g.draw(g.quad);
-  gl.depthFunc(gl.LEQUAL);
+  const far = Math.max(0, seen(s.speed), seenPulse(PULSE, G.fall));
+  /** Line spacing of the spiral at distance 1 from the dot, against the pitch, in powers of two. */
+  const spacing = (pitch: number) => Math.log2((Math.hypot(4, 8 / TAU) * pitch * v.cam.X[2]) / (v.cam.f * g.dpr));
+  const both = { uVP: v.vp, uGround: s.ground, uLine: s.rings };
   gl.disable(gl.DEPTH_TEST);
-  g.use(p.cast, { ...map, uVP: v.vp, uL: [...s.fall, f], uGround: s.ground, uLine: s.rings, uP: g.pitch(3.4), uTone: s.shadow, uReach: s.reach });
-  g.draw(s.ink);
+  let P = g.pitch(4.4);
+  g.use(p.paper, { ...both, uC: spacing(P), uP: P, uR: s.dot, uFar: far, uK: s.speed, uFlow: s.t * 0.045, uPulse: G.fall, uPk: G.fall < 3.4 ? PULSE : 0 });
+  // At rest nothing shows and only a sliver under the rim of the dot is left. It is drawn all the same, so the program is warm when the fall begins.
+  g.draw(p.rings);
+  P = g.pitch(3.4);
+  g.use(p.cast, { ...both, uC: spacing(P), uP: P, uFlow: 0, uL: [...s.fall, f], uTone: s.shadow, uReach: s.reach });
+  // Even without a tone of its own it keeps the rings off the writing.
+  if (s.shadow || far) g.draw(s.ink);
   gl.enable(gl.DEPTH_TEST);
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-  g.use(p.tube, { uVP: v.vp, uEye: v.cam.X, uKey: s.key, uGround: s.ground, uLine: s.line, uFirst: s.first, uP: g.pitch(3.4), uNear: f * 0.3, uW: s.em * 0.42, uGl: G.at, uReach: s.reach, uTurn: s.ink.lead * 0.5 });
+  gl.enable(gl.CULL_FACE);
+  g.use(p.tube, { uVP: v.vp, uEye: v.cam.X, uKey: s.key, uGround: s.ground, uLine: s.line, uFirst: s.first, uP: P, uNear: f * 0.3, uW: s.em * 0.42, uGl: G.at, uReach: s.reach, uTurn: s.ink.lead * 0.5 });
   g.draw(s.ink);
+  gl.disable(gl.CULL_FACE);
   gl.disable(gl.BLEND);
 }

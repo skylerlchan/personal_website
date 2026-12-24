@@ -128,10 +128,18 @@ function fly(): Float32Array {
   const damp = 0.0006 / h ** 4;
   const [X, Y, U, V, px, py, fx, fy] = Array.from({ length: 8 }, () => new Float64Array(N + 1));
   for (let i = 0; i <= N; i++) X[i] = -1 + i * h;
-  const mean = (A: Float64Array) => A.reduce((a, b) => a + b, 0) / (N + 1);
+  const mean = (A: Float64Array) => {
+    let sum = 0;
+    for (let i = 0; i <= N; i++) sum += A[i];
+    return sum / (N + 1);
+  };
   const out = new Float32Array((TIMES + 1) * (ALONG + 1) * 4);
   let row = 0;
-  for (let s = 0; s <= steps; s++) {
+  for (let s = 0; s <= steps; s++) step(s);
+  return out;
+
+  /** One step. A function of its own, because a browser compiles what is called often much sooner than one long loop. */
+  function step(s: number) {
     const t = s / steps;
     const [gx, gy, ga] = [glide(WIND, t, 1), glide(WIND, t, 2), glide(WIND, t, 3)];
     if (s >= (row * steps) / TIMES) note(row++, gx, gy);
@@ -153,7 +161,8 @@ function fly(): Float32Array {
     const [cx, cy, cu, cv] = [mean(X), mean(Y), mean(U), mean(V)];
     let [inertia, turning, sx, sy] = [0, 0, 0, 0];
     for (let i = 0; i <= N; i++) {
-      const [rx, ry] = [X[i] - cx, Y[i] - cy];
+      const rx = X[i] - cx;
+      const ry = Y[i] - cy;
       inertia += rx * rx + ry * ry;
       turning += rx * (V[i] - cv) - ry * (U[i] - cu);
       sx += rx * (i - N / 2);
@@ -164,7 +173,8 @@ function fly(): Float32Array {
     const ay = (260 * (gy - cy) + 28 * (pace(2) - cv)) * hold - 9 * (1 - hold);
     const spin = (220 * (ga - Math.atan2(sy, sx)) + 24 * (pace(3) - turning / inertia)) * hold;
     for (let i = 0; i <= N; i++) {
-      const [a, b] = [Math.max(0, i - 1), Math.min(N, i + 1)];
+      const a = Math.max(0, i - 1);
+      const b = Math.min(N, i + 1);
       let tx = X[b] - X[a];
       let ty = Y[b] - Y[a];
       const l = Math.sqrt(tx * tx + ty * ty) || 1;
@@ -204,7 +214,6 @@ function fly(): Float32Array {
       if (Y[i] < -FALL + 1e-6) U[i] /= 1 + 8 * dt;
     }
   }
-  return out;
 
   /** Write down one moment, on a smooth curve through the points. */
   function note(m: number, gx: number, gy: number) {
@@ -237,13 +246,17 @@ const LOOP = 1.2;
  * each laid down a little carelessly, and a hole punched through them all.
  * Vertex: place in a perfectly square pile, normal, then the coordinate the
  * engraving follows, the tone of the slab (negative on the wall of the hole)
- * and how far it lies out of line. The outside comes first, `sides` indices.
+ * and how far it lies out of line. The outside comes first, `sides` indices,
+ * then the wall of the hole, slab by slab. `feet` is how far down each slab
+ * ends.
  */
-function pile(g: Gfx): { m: Mesh; sides: number } {
+type Pile = { m: Mesh; sides: number; feet: number[] };
+function pile(g: Gfx): Pile {
   const r = rng(11);
   const v: number[] = [];
   const outside: number[] = [];
   const wall: number[] = [];
+  const feet: number[] = [];
   const X = 0.5;
   const Z = LONG / 2;
   const faces: [V2, V2, V3][] = [
@@ -290,9 +303,29 @@ function pile(g: Gfx): { m: Mesh; sides: number } {
       ring(R + 0.03, top, up, top + 0.03);
       if (i < SEG) for (const q of [a, a + 2]) quad(wall, q, q + 1, q + 4, q + 5);
     }
+    feet.push(-foot);
     y += h;
   }
-  return { m: g.mesh(v, [...outside, ...wall], [3, 3, 4]), sides: outside.length };
+  return { m: g.mesh(v, [...outside, ...wall], [3, 3, 4]), sides: outside.length, feet };
+}
+
+/** A light matrix that puts everything outside the shadow map: lit. */
+const AWAY = m4.T(9, 9, 0);
+/** A shadow map for one pile. The common ones have four times the pixels, and take as long to clear as this whole world to draw. */
+function umbra({ gl }: Gfx): Shadow {
+  const size = 768;
+  const tex = gl.createTexture()!;
+  const fb = gl.createFramebuffer()!;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+  gl.drawBuffers([gl.NONE]);
+  gl.readBuffer(gl.NONE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return { tex, fb, size, L: AWAY };
 }
 
 // ---- Shaders
@@ -342,7 +375,7 @@ vec3 lay(vec2 q,int i){
  vN=N*t.x-H.xyz*t.y;return C.xyz+H.xyz*p.x+N*p.y+cross(H.xyz,N)*dot(q,vec2(-e.y,e.x));}
 void main(){
  int i=int(aP.z+.5);vec2 q=aP.xy*mix(1.,min(uN[i].w*1.6,1.04),uUmbra);vec3 p=lay(q,i);
- if(uGrow>0.){q+=uGrow*distance(uEye,p)/uPx*sign(q)*step(vec2(.499,${(LONG / 2 - 0.001).toFixed(4)}),abs(q));p=lay(q,i);p+=normalize(p-uEye)*(i==${SHEETS}?.003:.014);}
+ if(uGrow>0.){vec2 rim=step(vec2(.499,${(LONG / 2 - 0.001).toFixed(4)}),abs(q));if(rim.x+rim.y>0.)p=lay(q+uGrow*distance(uEye,p)/uPx*sign(q)*rim,i);p+=normalize(p-uEye)*(i==${SHEETS}?.003:.014);}
  vP=p;vS=uL*vec4(p,1.);vH=vec4(aP.xy,uN[i].w,step(${SHEETS - 0.5},aP.z));gl_Position=uVP*vec4(p,1.);}`;
 /** Where there is no paper: a sheet still in the pile, and the punched hole of the page on top (vH.w is 1 there), whose edge is under the ring. Sheets in the air show none: one hole in the picture is the way on. */
 const GONE = `
@@ -353,25 +386,39 @@ bool gone(){return vH.w<.5?max(abs(vP.x)-.47,abs(vP.z)-.617)<0.&&abs(vP.y)<.1:di
  * top is full of rows of print, the others have a title and a few lines, high
  * up: what one sheet covers of the next is then plain paper. A sheet in the
  * dark keeps a light edge, or it would run into the ground. Only sheets that
- * lie on the second pile take a shadow, all black: it is where the next one
- * will come down.
+ * come down on the second pile take a shadow, all black: it is where the next
+ * one will lie. They have a shader of their own, with LANDED: looking up a
+ * shadow is slow, and even the code for it slows down a shader on phones.
  */
 const PAGE_F =
-  SHADOW +
   LIT +
+  `
+#ifdef LANDED
+in vec4 vS;` +
+  SHADOW +
+  `
+#else` +
   GONE +
-  `in vec4 vS;
-float box(vec4 b){vec2 w=fwidth(vH.xy),q=clamp((vH.xy-b.xy)/w+.5,0.,1.)*clamp((b.zw-vH.xy)/w+.5,0.,1.);return q.x*q.y;}
-float rows(float x,float from,float n){float r=vH.y/${ROW},i=floor(r),end=i<from+n-1.?.41+.03*sin(i*9.):mix(x,.41,.45);
- return box(vec4(x,from*${ROW},end,(from+n)*${ROW}))*clamp((.18-abs(fract(r)-.5))/fwidth(r)+.5,0.,1.);}
+  `#endif
+// How much of a pixel at x, w wide, lies between a and b.
+float span(float x,float a,float b,float w){return clamp((x-a)/w+.5,0.,1.)*clamp((b-x)/w+.5,0.,1.);}
 void main(){
+#ifndef LANDED
  if(gone())discard;
- vec3 N=normalize(vN);if(dot(N,uEye-vP)<0.)N=-N;
- vec2 e=(vec2(.5,${LONG / 2})-abs(vH.xy))/vec2(gr(vH.x),gr(vH.y));float f=dot(N,normalize(uEye-vP));
- float edge=step(min(min(e.x,e.y),.5*f/max(gr(f),1e-6)),.6*uP),t=max(max(crisp(lit(N)),.5*smoothstep(0.,.8,-dot(N,uKey))),edge),s=1.;
- if(vH.z>0.){s=shadow(vS,1.);s=max(edge,mix(1.,clamp((s-.5)/max(fwidth(s),.02)+.5,0.,1.),vH.z));}
- float print=vH.w>.5?rows(-.05,-11.,4.)+rows(-.05,1.,6.)+rows(-.05,8.,3.):box(vec4(-.36,-.53,.02,-.46))+rows(-.36,-8.,4.);
- o=vec4(mix(uInk,uPaper,min(eng(vH.y,mix(distance(uEye,vP)/uPx,gr(vH.y),.5),t,uP)*s,1.-min(print,1.))),1.);
+#endif
+ vec3 N=normalize(vN),E=uEye-vP;float D=length(E),f=dot(N,E)/D;if(f<0.){N=-N;f=-f;}
+ vec2 dx=dFdx(vH.xy),dy=dFdy(vH.xy),w=abs(dx)+abs(dy),g=sqrt(dx*dx+dy*dy); // how much of the page a pixel covers
+ vec2 e=(vec2(.5,${LONG / 2})-abs(vH.xy))/g;float k=dot(N,uKey);
+ float edge=step(min(min(e.x,e.y),.5*f/max(gr(f),1e-6)),.6*uP),t=max(max(crisp(mix(uTone.z,uTone.w,smoothstep(uTone.x,uTone.y,k))),.5*smoothstep(0.,.8,-k)),edge),s=1.;
+#ifdef LANDED
+ s=shadow(vS,1.);s=max(edge,mix(1.,clamp((s-.5)/max(fwidth(s),.02)+.5,0.,1.),vH.z));
+#endif
+ // Print: on the top page three blocks of rows, on the others a title and one block. The last row of a block is short.
+ float r=vH.y/${ROW},i=floor(r),wr=w.y/${ROW};bool top=vH.w>.5;
+ vec2 rows=top?i<-6.?vec2(-11,-7):i<7.?vec2(1,7):vec2(8,11):vec2(-8,-4);float from=top?-.05:-.36;
+ float print=span(vH.x,from,i<rows.y-1.?.41+.03*sin(i*9.):mix(from,.41,.45),w.x)*span(r,rows.x,rows.y,wr)*clamp((.18-abs(fract(r)-.5))/wr+.5,0.,1.);
+ if(!top)print+=span(vH.x,-.36,.02,w.x)*span(vH.y,-.53,-.46,w.y);
+ o=vec4(mix(uInk,uPaper,min(eng(vH.y,mix(D/uPx,g.y,.5),t,uP)*s,1.-print)),1.);
 }`;
 /** One ink all over: for the outline of a page, and for its shadow. */
 const EDGE_F = "in vec3 vP;in vec4 vH;out vec4 o;uniform vec3 uInk;" + GONE + "void main(){if(gone())discard;o=vec4(uInk,1.);}";
@@ -408,10 +455,11 @@ void main(){if(vL.y>uLong)discard;o=vec4(mix(uInk,gl_FrontFacing?uUp:uDown,vC*en
  */
 export class Filings extends World {
   readonly id = "multiplier";
-  private p: Record<"pile" | "page" | "edge" | "string", Prog>;
-  private pile: { m: Mesh; sides: number };
+  private p: Record<"pile" | "page" | "landed" | "edge" | "string", Prog>;
+  private pile: Pile;
   private pages: Mesh;
   private flight: WebGLTexture;
+  private umbra: Shadow;
   private print: Mesh;
   private string: Mesh;
   private marker: Mesh | null = null;
@@ -455,10 +503,12 @@ export class Filings extends World {
     this.p = {
       pile: g.program(PILE_V, PILE_F),
       page: g.program(PAGE_V, PAGE_F),
+      landed: g.program(PAGE_V, "#define LANDED\n" + PAGE_F),
       edge: g.program(PAGE_V, EDGE_F),
       string: g.program(STRING_V, STRING_F),
     };
     this.pile = pile(g);
+    this.umbra = umbra(g);
 
     // One sheet flies here, once. All the others replay it.
     const { gl } = g;
@@ -627,6 +677,7 @@ export class Filings extends World {
 
   update(t: number, dt: number) {
     const { leave, arrive } = this;
+    this.umbra.L = AWAY;
     this.turn(ss(0, 0.2, leave));
     this.deep = mix(SHALLOW, DEEP, ss(0.04, 0.44, leave));
     this.wound = ss(0.04, 0.24, leave);
@@ -698,7 +749,8 @@ export class Filings extends World {
   }
 
   /** The only shadows: of sheets coming down, on the second pile. */
-  shade(s: Shadow) {
+  shade() {
+    const s = this.umbra;
     this.k.shade(s, [], this.key, this.low, 0.95);
     this.paper(this.p.edge, { uVP: s.L, uL: s.L, uGrow: 0, uUmbra: 1 });
   }
@@ -706,18 +758,21 @@ export class Filings extends World {
   /**
    * The tall pile is pushed up from below as sheets leave its top, and grows
    * by pages that come in under the first. The low one sinks as sheets land,
-   * so it never grows. `hole` is how deep to draw the hole's wall.
+   * so it never grows. `hole` is how deep to draw the hole's wall, `eye` how
+   * high we are: what is above us we do not see.
    */
-  private piles(u: Uniforms, hole: number) {
+  private piles(u: Uniforms, hole: number, eye: number) {
     const { reach, low } = this;
     const tall = reach[0] * 1.02 * this.grown;
     this.g.use(this.p.pile, u);
-    this.heap([0, -0.012, 0], [reach[0] * 0.55, reach[0]], tall, this.dealt * STEP - tall, 1, hole);
-    this.heap([low[0], low[1] - STEP * 4.5, low[2]], [reach[1] * 0.3, reach[1]], 1.2, -this.landed * STEP, 0, -1);
+    this.heap([0, -0.012, 0], [reach[0] * 0.55, reach[0]], tall, this.dealt * STEP - tall, 1, hole, eye);
+    this.heap([low[0], low[1] - STEP * 4.5, low[2]], [reach[1] * 0.3, reach[1]], 1.2, -this.landed * STEP, 0, -1, eye);
   }
-  private heap(uAt: V3, uDark: V2, tall: number, moved: number, untidy: number, hole: number) {
+  private heap(uAt: V3, uDark: V2, tall: number, moved: number, untidy: number, hole: number, eye: number) {
     const { g, p } = this;
-    const { m, sides } = this.pile;
+    const { m, sides, feet } = this.pile;
+    const ring = (m.n - sides) / feet.length;
+    const top = Math.min(0, eye);
     g.use(p.pile, { uAt, uDark });
     for (let y = moved - Math.floor(moved / LOOP) * LOOP; y > -Math.max(tall, hole); y -= LOOP) {
       if (y > -tall) {
@@ -726,16 +781,24 @@ export class Filings extends World {
       }
       if (y > -hole) {
         g.use(p.pile, { uY: [-hole, y, untidy] });
-        g.draw(m, sides, m.n - sides);
+        // Only the slabs between us and the floor.
+        let a = 0;
+        while (a < feet.length && y - feet[a] > top) a++;
+        let b = a;
+        while (b < feet.length && y - (b ? feet[b - 1] : 0) > -hole) b++;
+        g.draw(m, sides + a * ring, (b - a) * ring);
       }
     }
   }
-  private paper(p: Prog, u: Uniforms) {
+  /** Sheets `from` to `to`, newest first; the last one is the page on top of the tall pile. */
+  private paper(p: Prog, u: Uniforms, from = 0, to = SHEETS + 1) {
+    if (from >= to) return;
     const { g } = this;
     g.tex(1, this.flight);
     g.gl.activeTexture(g.gl.TEXTURE0); // what everyone else expects to be active
     g.use(p, { ...u, uFly: 1, uC: this.uC, uH: this.uH, uN: this.uN, uE: this.uE });
-    g.draw(this.pages);
+    const one = this.pages.n / (SHEETS + 1);
+    g.draw(this.pages, from * one, (to - from) * one);
   }
 
   portal(): Portal {
@@ -762,10 +825,15 @@ export class Filings extends World {
       g.draw(this.string);
     }
     // Every sheet has a black outline, just behind itself but before the next one.
-    this.paper(p.edge, { uVP: vp, uL: v.shadow.L, uEye: eye, uPx: px, uGrow: 2.5 * g.dpr, uUmbra: 0, uInk: INK });
-    g.tex(0, v.shadow.tex);
-    this.paper(p.page, { ...u, uL: v.shadow.L, uSh: 0, uTx: 1 / v.shadow.size, uGrow: 0, uUmbra: 0, uTone: [-0.1, 0.95, 0.03, 1.02] });
+    this.paper(p.edge, { uVP: vp, uL: AWAY, uEye: eye, uPx: px, uGrow: 2.5 * g.dpr, uUmbra: 0, uInk: INK });
+    g.tex(0, this.umbra.tex);
+    const page = { ...u, uL: this.umbra.L, uSh: 0, uTx: 1 / this.umbra.size, uGrow: 0, uUmbra: 0, uTone: [-0.1, 0.95, 0.03, 1.02] };
+    let down = 0;
+    while (down < SHEETS && !this.uN[down * 4 + 3]) down++;
+    this.paper(p.page, page, 0, down);
+    this.paper(p.landed, page, down, SHEETS);
+    this.paper(p.page, page, SHEETS);
     // The wall of the hole goes on a little past the floor, which cuts it off clean.
-    this.piles({ ...u, uTone: [-0.35, 0.6, 0.02, 1.02] }, this.deep + 0.01);
+    this.piles({ ...u, uTone: [-0.35, 0.6, 0.02, 1.02] }, this.deep + 0.01, eye[1]);
   }
 }

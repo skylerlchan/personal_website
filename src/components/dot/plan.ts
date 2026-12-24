@@ -21,8 +21,3 @@ export const PLAN: Leg[] = [
   { id: "squash", bg: INK, inA: 0.3, outA: 2.05 },
   { id: "contact", bg: CREAM, inA: 2.5, outA: 2.2 },
 ];
-export const leg = (id: string): Leg => {
-  const l = PLAN.find((p) => p.id === id);
-  if (!l) throw new Error(`No stop called ${id}`);
-  return l;
-};

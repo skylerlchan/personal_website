@@ -207,11 +207,11 @@ export class Stage {
       const [ox, oy, sc] = this.project(cam, o.p);
       const r = sc * o.r;
       if (lvl === 0) this.hole = { x: ox, y: oy, r };
-      if (r < 0.3) break;
+      if (r < 0.3 || o.shut) break;
       const e = r * 1.04 + 1;
       const b: View["box"] = [Math.max(box[0], ((ox - e) / W) * 2 - 1), Math.max(box[1], 1 - ((oy + e) / H) * 2), Math.min(box[2], ((ox + e) / W) * 2 - 1), Math.min(box[3], 1 - ((oy - e) / H) * 2)];
       if (b[0] >= b[2] || b[1] >= b[3]) break;
-      const speck = r <= 1.1 || lvl === 2;
+      const speck = r <= 2.2 || lvl === 2;
       link.out = { M: m4.mul(link.vp, o.M ?? m4.mul(m4.T(...o.p), m4.S(o.r))), box: b, r, speck, x: ox, y: oy };
       if (speck) break;
       cam = this.inner(w, this.need((i + 1) % n), cam, o);
@@ -224,6 +224,7 @@ export class Stage {
     // Shadows first: changing render targets in the middle of a frame is what phones hate most.
     for (const l of chain) {
       l.shadow.L = FAR;
+      this.clean();
       if (l.lvl === 0 || (chain[l.lvl - 1].out?.r ?? 0) > 9) l.w.shade?.(l.shadow);
     }
 
@@ -255,7 +256,7 @@ export class Stage {
       gl.colorMask(true, true, true, true);
       gl.depthMask(true);
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
-      // A world smaller than a pixel or so is only its colour.
+      // A world of a pixel or two is only its colour.
       if (l.out.speck) {
         gl.stencilFunc(gl.EQUAL, l.lvl + 1, 255);
         gl.disable(gl.DEPTH_TEST);
@@ -272,6 +273,8 @@ export class Stage {
       l.w.over(l);
     }
     gl.disable(gl.SCISSOR_TEST);
+    // Depth and stencil have done their work: a phone need not carry them out of the chip's own memory.
+    gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.DEPTH, gl.STENCIL]);
   }
 
   /** Everything a world may have changed, back to normal. */
@@ -279,6 +282,7 @@ export class Stage {
     const { gl } = this.g;
     gl.disable(gl.BLEND);
     gl.disable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
     gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);

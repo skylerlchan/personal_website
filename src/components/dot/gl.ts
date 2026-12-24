@@ -5,7 +5,7 @@ import { type M4 } from "./math";
  * interleaved floats, and uniforms set by name from plain objects.
  */
 export type Prog = { p: WebGLProgram; sh: WebGLShader[]; u: Record<string, [WebGLUniformLocation, number, number]> | null };
-export type Mesh = { va: WebGLVertexArrayObject; n: number; b: WebGLBuffer; e: WebGLBuffer };
+export type Mesh = { va: WebGLVertexArrayObject; n: number; b: WebGLBuffer; e: WebGLBuffer; short: boolean };
 export type Uniforms = Record<string, number | number[] | Float32Array>;
 
 export class Gfx {
@@ -54,7 +54,8 @@ export class Gfx {
 
   private ready(pr: Prog) {
     const { gl } = this;
-    if (!gl.getProgramParameter(pr.p, gl.LINK_STATUS)) console.error(gl.getProgramInfoLog(pr.p), ...pr.sh.map((o) => gl.getShaderInfoLog(o)));
+    // Whoever draws catches this and shows the plain page instead of half a picture.
+    if (!gl.getProgramParameter(pr.p, gl.LINK_STATUS)) throw new Error([gl.getProgramInfoLog(pr.p), ...pr.sh.map((o) => gl.getShaderInfoLog(o))].join("\n"));
     pr.u = {};
     const n = gl.getProgramParameter(pr.p, gl.ACTIVE_UNIFORMS) as number;
     for (let i = 0; i < n; i++) {
@@ -112,7 +113,7 @@ export class Gfx {
     gl.bindVertexArray(va);
     const b = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, b);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), moving ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, verts instanceof Float32Array ? verts : new Float32Array(verts), moving ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
     const st = layout.reduce((a, c) => a + c) * 4;
     let o = 0;
     layout.forEach((n, i) => {
@@ -122,9 +123,11 @@ export class Gfx {
     });
     const e = gl.createBuffer()!;
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, e);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(idx), gl.STATIC_DRAW);
+    // The highest 16-bit number is not an index but a break between strips.
+    const short = verts.length / (st / 4) <= 0xffff;
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, short ? new Uint16Array(idx) : new Uint32Array(idx), gl.STATIC_DRAW);
     gl.bindVertexArray(null);
-    return { va, n: idx.length, b, e };
+    return { va, n: idx.length, b, e, short };
   }
 
   /** New vertices for a mesh made with `moving`: same count, same layout. For things that bend. */
@@ -144,7 +147,7 @@ export class Gfx {
 
   draw(m: Mesh, first = 0, count = m.n) {
     this.gl.bindVertexArray(m.va);
-    this.gl.drawElements(this.gl.TRIANGLES, count, this.gl.UNSIGNED_INT, first * 4);
+    this.gl.drawElements(this.gl.TRIANGLES, count, m.short ? this.gl.UNSIGNED_SHORT : this.gl.UNSIGNED_INT, first * (m.short ? 2 : 4));
   }
 
   /** Bind a texture to a unit and return the unit. */

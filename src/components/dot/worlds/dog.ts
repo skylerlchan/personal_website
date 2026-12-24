@@ -38,10 +38,11 @@ function model(g: Gfx): Mesh {
   o.sq([0.27, 0.05, 0.1], 6, 4, B.body, M.mech, (p) => [p[0], HY - 0.058 + p[1], p[2]], 20, 36);
   o.lathe([[0, 0.034], [0.012, 0.034, 1], [0.014, 0.03, 1], [0.014, 0]], m4.mul(m4.T(0.474, hy + 0.004, 0), xAxis), B.body, M.pale, 36);
   for (const s of [-1, 1]) for (const e of [-1, 1]) o.drum(0.088, 0.05, 0.014, m4.T(HX * e, HY, s * 0.145), B.body, M.mech, 44);
-  // Legs. Even ones are on the near side.
-  for (let i = 0; i < 4; i++) {
-    const T = B.thigh + i;
-    const K = B.shank + i;
+  // Legs: one modelled, the other three the same on bones of their own. Even ones are on the near side.
+  const leg = o.n;
+  {
+    const T = B.thigh;
+    const K = B.shank;
     o.drum(0.082, 0.03, 0.012, m4.id(), T, M.shell, 44, 0.03);
     o.drum(0.034, 0.036, 0.006, m4.id(), T, M.pale, 32);
     o.link(L1, [[-0.1, 0.07, 0.026], [0.25, 0.066, 0.027], [0.75, 0.042, 0.024], [1.12, 0.042, 0.022]], T, M.shell, 3.4, 30);
@@ -50,6 +51,7 @@ function model(g: Gfx): Mesh {
     o.link(L2, [[-0.08, 0.036, 0.018], [0.18, 0.034, 0.018], [0.6, 0.021, 0.016], [1, 0.019, 0.016]], K, M.mech, 3, 24, (t) => [0.016 * Math.sin(Math.PI * clamp(t)), 0]);
     o.sq([FOOT, FOOT, FOOT], 2.2, 2.2, K, M.rubber, at(0, -L2, 0), 14, 24);
   }
+  o.again(leg, 3);
   // Neck, head, ears, lens.
   o.lathe(Array.from({ length: 23 }, (_, i) => [(i / 22) * 0.22, 0.058 + 0.009 * Math.cos((i / 22) * TAU * 5.5)] as const), m4.id(), B.neck, M.mech, 36);
   o.sq([0.165, 0.112, 0.125], 3.6, 3.6, B.head, M.shell, (p) => [p[0] - 0.02, p[1] * (1 + (0.12 * p[0]) / 0.165), p[2] * (1 + (0.1 * p[0]) / 0.165)], 26, 48);
@@ -155,7 +157,7 @@ export class Dog extends World {
   private key: V3 = v3.norm([-0.42, 0.86, 0.55]);
   private ph = 0;
   private gone = 0;
-  private bones: number[] = [];
+  private bones = new Float32Array(16 * 16);
   private head: M4 = m4.id();
 
   constructor(g: Gfx, k: Kit) {
@@ -271,11 +273,15 @@ void main(){float r=length(vP),a=atan(vP.y,vP.x),w=fwidth(r);float d=max(abs(r-.
     this.ph = (this.ph + dt * 1.02 * amp) % 1;
     this.gone += dt * 1.02 * amp * amp * 0.5;
     const b = pose(t, this.ph, amp, look, m4.dir(this.Si, [0, 0, 1]));
-    this.bones = ([] as number[]).concat(...b);
+    b.forEach((m, i) => this.bones.set(m, i * 16));
     this.head = m4.mul(this.St, b[B.head]);
   }
   shade(s: Shadow) {
+    const { gl } = this.g;
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.FRONT);
     this.k.shade(s, [{ m: this.body, bones: this.bones }], this.key, [0, 0.45, 0], 0.98);
+    gl.disable(gl.CULL_FACE);
   }
   private lens(dx: number) {
     return m4.all(this.head, m4.T(EYE + dx, 0, 0), m4.Y(Math.PI / 2), m4.S(EYE_R));
@@ -286,8 +292,14 @@ void main(){float r=length(vP),a=atan(vP.y,vP.x),w=fwidth(r);float d=max(abs(r-.
   }
   draw(v: View) {
     const o = { ...this.scene(v), bones: this.bones, key: this.key, mats: this.mats, pitch: this.g.pitch(3.4), shadow: v.shadow, flow: this.gone, ao: 0.55 };
-    this.k.solid(this.road!, { ...o, ao: 0 });
+    const { gl } = this.g;
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.FRONT);
+    // What is in front first: what it hides is then never shaded.
     this.k.solid(this.body, o);
+    // The road is so tight in its bends that it folds over: there we see its other side.
+    gl.disable(gl.CULL_FACE);
+    this.k.solid(this.road!, { ...o, ao: 0 });
   }
   over(v: View) {
     const a = 1 - ss(0.08, 0.24, this.leave); // gone before it could cover the world inside
