@@ -1,9 +1,20 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Any private address, so the phone still works after the Wi-Fi hands the Mac a new one.
+  allowedDevOrigins: ["10.*.*.*", "100.*.*.*", "172.*.*.*", "192.168.*.*", "*.ts.net", "*.local"],
+  // The round "N" badge sits on top of the page's own buttons on a phone.
+  devIndicators: false,
   turbopack: {
     root: ".",
   },
+  // Old profile files with a job title, company name and graduation year that are no longer true. Crawlers still ask for them.
+  redirects: async () =>
+    ["/ai-context.json", "/llm-bio.md", "/api/llm-context", "/data/:file(education|interests-philosophy|projects-detailed|skills-taxonomy|work-experience).json"].map((source) => ({
+      source,
+      destination: "/llms.txt",
+      permanent: false,
+    })),
   images: {
     formats: ["image/webp", "image/avif"],
     deviceSizes: [640, 750, 828, 1080, 1200, 1920],

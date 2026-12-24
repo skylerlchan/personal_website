@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import Link from "next/link";
 import { SAMPLE_QUESTIONS } from "@/content/starters";
+import { STORY } from "@/content/story";
 import { cited, linkify, paragraphs } from "@/lib/cite";
 import Thinking from "@/components/Thinking";
 
@@ -23,7 +24,10 @@ const FAILURES = [
   "Still not working. Skip me and email him at skylerlchan@gmail.com.",
 ];
 
-function Answer({ text, live }: { text: string; live: boolean }) {
+/** What the front page shows. A source that is not there is named, not linked. */
+const ON_PAGE = new Set(STORY.map((s) => s.id));
+
+function Answer({ text, live, onSource }: { text: string; live: boolean; onSource: () => void }) {
   const sources = cited(text);
   return (
     <div className="py-4">
@@ -56,16 +60,23 @@ function Answer({ text, live }: { text: string; live: boolean }) {
       {sources.length > 0 && (
         <p className="label mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[0.625rem] text-[var(--faint)]">
           <span>Source</span>
-          {sources.map((e) => (
-            <Link
-              key={e.id}
-              href={`/#${e.id}`}
-              className="text-[var(--dim)] underline decoration-[var(--line)] underline-offset-4 hover:text-[var(--accent)]"
-            >
-              {e.title}
-              {e.stat ? ` · ${e.stat.value}${e.stat.unit ? ` ${e.stat.unit}` : ""}` : ""}
-            </Link>
-          ))}
+          {sources.map((e) => {
+            const name = `${e.title}${e.stat ? ` · ${e.stat.value}${e.stat.unit ? ` ${e.stat.unit}` : ""}` : ""}`;
+            return ON_PAGE.has(e.id) ? (
+              <Link
+                key={e.id}
+                href={`/#${e.id}`}
+                onClick={onSource}
+                className="text-[var(--dim)] underline decoration-[var(--line)] underline-offset-4 hover:text-[var(--accent)]"
+              >
+                {name}
+              </Link>
+            ) : (
+              <span key={e.id} className="text-[var(--dim)]">
+                {name}
+              </span>
+            );
+          })}
         </p>
       )}
     </div>
@@ -82,12 +93,36 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
   const buffer = useRef("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLElement>(null);
   // Handed out by the server on the first turn and sent back after, so the
   // log keeps one conversation together. Reset starts a new one.
   const session = useRef<string | null>(null);
 
+  // With a mouse the box is ready to type in. On a phone that would throw the
+  // keyboard over the questions before they were read, so there it waits for a tap.
   useEffect(() => {
-    if (open) setTimeout(() => inputRef.current?.focus(), 420);
+    if (open && window.matchMedia("(pointer: fine)").matches) setTimeout(() => inputRef.current?.focus(), 420);
+  }, [open]);
+
+  // iOS lays its keyboard over the page and slides everything up, the close
+  // button with it. While it is up, the drawer is only as tall as what is left.
+  useEffect(() => {
+    const v = window.visualViewport;
+    const el = boxRef.current;
+    if (!open || !v || !el) return;
+    const fit = () => {
+      const up = document.documentElement.clientHeight - v.height > 140;
+      el.style.top = up ? `${v.offsetTop}px` : "";
+      el.style.height = up ? `${v.height}px` : "";
+      el.style.bottom = up ? "auto" : "";
+    };
+    v.addEventListener("resize", fit);
+    v.addEventListener("scroll", fit);
+    return () => {
+      v.removeEventListener("resize", fit);
+      v.removeEventListener("scroll", fit);
+      el.style.top = el.style.height = el.style.bottom = "";
+    };
   }, [open]);
 
   useEffect(() => {
@@ -129,7 +164,9 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
       });
       session.current = res.headers.get("x-ask-session") ?? session.current;
       if (!res.ok || !res.body) {
-        const why = (await res.text().catch(() => "")) || FAILURES[fails.current++ % FAILURES.length];
+        // The site's own refusals are written for a reader. A crash page from the host is not.
+        const own = res.status < 500 || res.status === 503;
+        const why = (own && (await res.text().catch(() => ""))) || FAILURES[fails.current++ % FAILURES.length];
         setTurns([...next, { role: "assistant", content: why }]);
         setDraft(q);
         return;
@@ -169,10 +206,18 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
     }
   }
 
+  /** On a phone the drawer covers the page, so following a source has to put it away. */
+  const reveal = () => {
+    if (window.innerWidth < 760) onClose();
+  };
+
   const started = turns.length > 0;
 
+  // A thumb on the open drawer must never scroll the page behind it: only the
+  // messages pan, and they are always a pixel taller than their box so that
+  // iOS keeps the gesture there.
   return (
-    <aside className="drawer" data-open={open} aria-hidden={!open} aria-label="Ask about Skyler">
+    <aside ref={boxRef} className="drawer touch-none" data-open={open} aria-hidden={!open} inert={!open} aria-label="Ask about Skyler">
       <div className="flex h-14 shrink-0 items-center gap-3 border-b border-[var(--line)] px-5">
         <span className="label text-[var(--ink)]">Ask Skyler</span>
         <span className="label ml-auto flex items-center gap-3 text-[var(--faint)]">
@@ -183,20 +228,22 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
                 setTurns([]);
                 session.current = null;
               }}
-              className="transition-colors hover:text-[var(--ink)]"
+              className="py-3 transition-colors hover:text-[var(--ink)]"
             >
               Reset
             </button>
           )}
-          <button type="button" onClick={onClose} aria-label="Close" className="text-[1rem] leading-none transition-colors hover:text-[var(--ink)]">
-            ×
+          <button type="button" onClick={onClose} aria-label="Close" className="-mr-3 grid h-11 w-11 place-items-center text-[var(--ink)]">
+            <svg aria-hidden viewBox="0 0 14 14" className="h-3.5 w-3.5">
+              <path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
           </button>
         </span>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-5">
+      <div className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-5 [scrollbar-width:none]">
         {!started ? (
-          <div className="flex h-full flex-col justify-end pb-4">
+          <div className="flex min-h-[calc(100%+1px)] flex-col justify-end pb-4">
             <h2 className="display text-[1.75rem]">Hey, ask away.</h2>
             <ul className="mt-5 space-y-2.5">
               {SAMPLE_QUESTIONS.map((q) => (
@@ -216,7 +263,7 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
             </ul>
           </div>
         ) : (
-          <div className="py-4">
+          <div className="min-h-[calc(100%+1px)] py-4">
             {turns.map((t, i) =>
               t.role === "user" ? (
                 <div key={i} className="flex justify-end py-2">
@@ -225,7 +272,7 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
                   </p>
                 </div>
               ) : (
-                <Answer key={i} text={t.content} live={busy && i === turns.length - 1} />
+                <Answer key={i} text={t.content} live={busy && i === turns.length - 1} onSource={reveal} />
               ),
             )}
             <div ref={endRef} />
@@ -249,7 +296,8 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
             onKeyDown={onKeyDown}
             placeholder="Ask about Skyler..."
             aria-label="Ask about Skyler"
-            className="min-w-0 flex-1 resize-none bg-transparent py-1 text-[0.9375rem] leading-snug outline-none placeholder:text-[var(--faint)]"
+            // 16px on a phone: anything smaller and iOS zooms the page to it.
+            className="min-w-0 flex-1 resize-none bg-transparent py-1 text-base leading-snug outline-none placeholder:text-[var(--faint)] md:text-[0.9375rem]"
           />
           {busy ? (
             <button type="button" onClick={stop} aria-label="Stop" className="send">

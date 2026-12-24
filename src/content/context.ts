@@ -23,9 +23,9 @@ Engineering, minor in Computer Science, expected May 2028.
 Born on April Fools' Day.
 
 HOW HE WORKS
-He loves building, and gravitates to wacky ideas: a blimp that lifts nineteen
-times its own payload, a browser inside a code editor, fibers that contract
-like muscles. He likes getting immersed in a sticky problem and says it is
+He loves building: a blimp-drone whose lift reached nineteen times the drone's
+own payload, a browser inside a code editor, fibers that contract like muscles.
+He likes getting immersed in a sticky problem and says it is
 addictive. He measures things, but that is the method, not the personality. He
 likes showing people what he builds and swapping setups, tips and CLAUDE.md
 files. He is drawn to risk-takers who go against the status quo.
@@ -45,7 +45,7 @@ LeRobot and the SO-101 arm, MuJoCo, ROS, YOLO, CAD, embedded systems.
 Git, Docker, GitHub Actions, Azure, Next.js, React, Supabase, SQLite.
 
 OUTSIDE WORK
-Classical piano, in the Princeton Piano Ensemble. Ravel, Liszt, Bach,
+Classical piano, in the Princeton Pianists Ensemble. Ravel, Liszt, Bach,
 Debussy, Barber, Beethoven, and a Hiromi piece. Eight recordings online.
 Club squash at Princeton.
 Two gap years in Bristol, UK, from 2022 to 2024, doing community service

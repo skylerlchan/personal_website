@@ -11,10 +11,12 @@ const geist = Geist({
   display: "swap",
 });
 
+// Only the older pages set type in these two, so they are fetched when a page uses them and not before.
 const geistMono = Geist_Mono({
   subsets: ["latin"],
   variable: "--font-geist-mono",
   display: "swap",
+  preload: false,
 });
 
 // Editorial display serif — optical sizing + italic for pull quotes.
@@ -24,6 +26,7 @@ const fraunces = Fraunces({
   display: "swap",
   style: ["normal", "italic"],
   axes: ["opsz", "SOFT"],
+  preload: false,
 });
 
 export const metadata: Metadata = {
@@ -57,7 +60,6 @@ const personSchema = {
   name: SITE_CONFIG.name,
   url: SITE_CONFIG.url,
   email: SITE_CONFIG.email,
-  jobTitle: SITE_CONFIG.role,
   description: SITE_CONFIG.description,
   sameAs: [
     "https://github.com/skylerlchan",
@@ -78,7 +80,7 @@ export default function RootLayout({
       <head>
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{document.documentElement.setAttribute('data-js','')}catch(e){}})()`,
+            __html: `(function(){try{var d=document.documentElement;d.setAttribute('data-js','')}catch(e){}})()`,
           }}
         />
         <script

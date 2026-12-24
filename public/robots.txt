@@ -32,7 +32,3 @@ Allow: /
 
 User-agent: Slurp
 Allow: /
-
-# AI context file specifically for LLM consumption
-User-agent: *
-Allow: /ai-context.json

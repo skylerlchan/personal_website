@@ -1,8 +1,7 @@
 export const SITE_CONFIG = {
   name: "Skyler Chan",
-  role: "Founding Engineer",
   description:
-    "Princeton. Robotics, climate, and the infrastructure under language models. Formerly founding engineer at Multiplier (YC Spring 2026). Building systems that leave the lab.",
+    "I build robots, trading systems and AI software. Operations research at Princeton.",
   url: "https://skyler-chan.com",
   email: "skylerlchan@gmail.com",
   location: "Princeton, NJ",

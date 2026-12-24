@@ -85,7 +85,7 @@ export function localAnswer(question: string): string | null {
   }
   if (q === "projects" || q === "work" || q === "list" || q === "everything") {
     return [
-      "Everything on the page, shortest version:",
+      "His projects, shortest version:",
       "",
       ...ENTRIES.filter((e) => e.group !== "hobbies").map((e) => `${e.title}. ${e.claim}.`),
       "",
@@ -106,7 +106,7 @@ export function localAnswer(question: string): string | null {
   // Strengths, in his words and the resume's, separate from the hiring pitch.
   if (hit(q, "strength", "strengths", "good at", "best at", "skills", "superpower", "what is he like")) {
     return para(
-      "He ships end to end. At Multiplier he owned the product for six enterprise clients and wrote about 30% of the codebase, the largest share on the team. He builds hardware as well as software: Hoverloon and Exahuman are his, funded and staffed by him. And he does the numbers himself: the BTC funding carry is a sole-author SSRN paper with the code public.",
+      "He ships end to end. At Multiplier he owned the product for six enterprise clients and wrote about 30% of the codebase, the largest share on the team. He builds hardware as well as software: Hoverloon and Exahuman are his. He founded both, won the club funding and recruited the teams. And he does the numbers himself: the BTC funding carry is a sole-author SSRN paper.",
       "What he says drives it: getting immersed in a sticky problem and letting his mind explore novel solutions, which he calls addictive.",
     );
   }
@@ -116,7 +116,7 @@ export function localAnswer(question: string): string | null {
   if (hit(q, "hire", "hiring", "recruit", "what does he do", "what can he do", "role", "fit", "why him", "what should i")) {
     return para(
       "Hire him to build the thing nobody has built yet, then measure whether it worked. That is the pattern in everything here.",
-      "He was the founding engineer at Multiplier, a Y Combinator startup: an AI harness for hedge-fund analysts, a VS Code fork with agents inside it, which he owned end to end for six firms and took to $208K ARR. He founded Exahuman, a robot teleoperation lab, and funded and staffed it. And he wrote a quant paper on a delta-neutral BTC funding carry, Sharpe 6.1 over three years of tick data, with the code public so you can check it.",
+      "He was the founding engineer at Multiplier, a Y Combinator startup: an AI harness for hedge-fund analysts, a VS Code fork with agents inside it, which he owned end to end for six firms and took to $208K ARR. He founded Exahuman, a robot teleoperation lab, won its funding and recruited its team. And he wrote a quant paper on a delta-neutral BTC funding carry, Sharpe 6.1 over three years of tick data.",
       "So: an engineer who ships products with real users, comfortable across software, hardware and quant research, and honest about what the numbers say. Princeton ORFE, class of 2028. Email him at skylerlchan@gmail.com.",
     );
   }
@@ -144,7 +144,7 @@ export function localAnswer(question: string): string | null {
   if (!named && hit(q, "who is", "who are", "about him", "about you", "tell me about", "background", "introduce", "summary", "overview", "yourself")) {
     return para(
       "Skyler Chan, Princeton 2028, operations research and financial engineering with a computer science minor.",
-      "He loves building, and gravitates to wacky ideas. Founding engineer at Multiplier, a Y Combinator startup selling AI agents to hedge funds. Founder of Exahuman, a robot teleoperation lab. Two SSRN papers, one on a delta-neutral BTC funding carry and one out of Princeton HMEI on solar geoengineering.",
+      "He loves building. Former founding engineer at Multiplier, a Y Combinator startup selling AI agents to hedge funds. Founder of Exahuman, a robot teleoperation lab. Two SSRN papers, one on a delta-neutral BTC funding carry and one on intermediary leverage and asset returns, and climate research at Princeton HMEI on solar geoengineering.",
       "Ask about any of those and I will go deeper.",
     );
   }

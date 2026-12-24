@@ -97,7 +97,10 @@ export const ENTRIES: Entry[] = [
     title: "Beta Flow Browser",
     line: "Published an open-source (MIT) VS Code extension that puts a full web browser in the editor sidebar: spaces, vertical tabs, favorites and drag-to-bookmark, multi-engine search, per-profile cookie isolation, and one-click Auto Tidy.",
     stat: { value: "233", unit: "downloads", note: "on the VS Code Marketplace, 61 installs; checked 28 Sep 2026" },
-    links: [{ label: "Marketplace", href: "https://marketplace.visualstudio.com/items?itemName=SkylerChan.beta-flow-browser" }],
+    links: [
+      { label: "Marketplace", href: "https://marketplace.visualstudio.com/items?itemName=SkylerChan.beta-flow-browser" },
+      { label: "Code", href: "https://github.com/skylerlchan/arc-browser-extension" },
+    ],
   },
   {
     id: "carry",
@@ -114,7 +117,7 @@ export const ENTRIES: Entry[] = [
     stat: { value: "16.0%", note: "annualized, drawdown under 2%" },
     links: [
       { label: "Paper, SSRN", href: "https://papers.ssrn.com/sol3/papers.cfm?abstract_id=5292305" },
-      { label: "Code", href: "https://github.com/skylerlchan/Structured-Basis-Divergence-Arbitrage" },
+      { label: "Related backtest", href: "https://github.com/skylerlchan/Structured-Basis-Divergence-Arbitrage" },
     ],
   },
   {
@@ -156,7 +159,7 @@ export const ENTRIES: Entry[] = [
     when: "Jun to Aug 2025",
     title: "LastCurb",
     line: "New York City parking is a terrible mess. Crazy traffic + lack of parking space = pandemonium. Then I noticed that there were traffic cameras, streaming in real time to a database on the NYC government website. I reverse-engineered their endpoints and was able to pull from over 100 camera feeds every 2 seconds, then ran computer vision for a whole week and tracked cars pulling in and out. Now whenever I go to Manhattan, it takes me 5 minutes to get parking because I've got eyes in the sky.",
-    links: [{ label: "Code", href: "https://github.com/skylerlchan/LastCurb" }],
+    links: [{ label: "Code", href: "https://github.com/skylerlchan/Last_Curb" }],
   },
   {
     id: "hmei",
@@ -173,10 +176,10 @@ export const ENTRIES: Entry[] = [
   },
   {
     id: "piano",
-    claim: "Classical pianist, Princeton Piano Ensemble",
+    claim: "Classical pianist, Princeton Pianists Ensemble",
     group: "hobbies",
-    when: "Since childhood",
-    org: "Princeton Piano Ensemble",
+    when: "Playing since childhood",
+    org: "Princeton Pianists Ensemble",
     title: "Classical piano",
     line: "Repertoire includes Ravel La Valse, Liszt Waldesrauschen, Bach Prelude and Fugue No. 24 in B minor, Debussy En blanc et noir I, Barber Souvenirs, Beethoven Sonata Op. 10 No. 2 II, Hiromi The Gambler, and the John Williams Harry Potter Medley. Eight recordings online.",
     links: [
