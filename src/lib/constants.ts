@@ -1,7 +1,7 @@
 export const SITE_CONFIG = {
   name: "Skyler Chan",
   description:
-    "I build robots, trading systems and AI software. Operations research at Princeton.",
+    "I build robots, trading systems and AI software. Operations research and financial engineering at Princeton.",
   url: "https://skyler-chan.com",
   email: "skylerlchan@gmail.com",
   location: "Princeton, NJ",

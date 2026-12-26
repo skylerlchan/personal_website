@@ -1,5 +1,5 @@
-import { CREAM, flat, INK, line, MAT, type Kit, type Packed } from "../engrave";
-import { Geo, roundRect, triangulate } from "../geo";
+import { CREAM, flat, INK, line, MAT, type Packed } from "../engrave";
+import { Geo, LAYOUT, roundRect, triangulate } from "../geo";
 import type { Gfx, Mesh } from "../gl";
 import { clamp, m4, mix, relax, spline, ss, TAU, v3, type M4, type V2, type V3 } from "../math";
 import { RIM, World, type Env, type Portal, type Rect, type View } from "../world";
@@ -88,7 +88,6 @@ const spread = (w: number, h: number): Rect => {
   return { x0: Math.min(...X), x1: Math.max(...X), y0: Math.min(...Y), y1: Math.max(...Y) };
 };
 
-
 /** Where things sit on the face of a slab w wide and h high. */
 const plan = (w: number, h: number) => {
   const l = -w / 2;
@@ -159,7 +158,7 @@ const circle = (x: number, y: number, r: number, n = 48) => Array.from({ length:
 const patch = (o: Geo, q: V2[], z: number, part: number, mat: number, dir: V2 = [0, 1], nrm: V3 = [0, 0, 1], x0 = 0) => {
   const n = o.n;
   for (const [x, y] of q) {
-    o.v.push(x, y, z, ...nrm, (x + x0) * dir[0] + y * dir[1], 0, part, mat);
+    o.v.push(x, y, z, nrm[0], nrm[1], nrm[2], (x + x0) * dir[0] + y * dir[1], 0, part, mat);
     o.n++;
   }
   for (let e = 2; e < q.length; e++) o.i.push(n, n + e - 1, n + e);
@@ -202,19 +201,27 @@ function machine(g: Gfx, p: Plan): { m: Mesh; cream: Run; ink: Run; caret: Run }
  * word is in there twice: the second time its own origin is its left end and it
  * hangs on the last bone, so it can be drawn out from there as it is written.
  */
-function writing(g: Gfx, p: Plan, rows: Word[][]) {
+type Written = { m: Mesh; lines: { from: number; words: Run[] }[]; fresh: Run[][]; all: number };
+function* writing(g: Gfx, p: Plan, rows: Word[][]) {
   const o = new Geo();
   const run = (fn: () => void): Run => {
     const from = o.i.length;
     fn();
     return [from, o.i.length];
   };
-  const lines = rows.map((r, k) => {
+  const lines: Written["lines"] = [];
+  for (const [k, r] of rows.entries()) {
     const [from] = run(() => patch(o, circle(p.code.x0 + 0.042 - p.x0, 0, 0.0085, 14), 0.004, k, M.cream));
-    return { from, words: r.map(({ x, w, mat }) => run(() => chip(o, x + w / 2, w, BAR, RISE, k, M.dim, mat, x))) };
-  });
+    lines.push({ from, words: r.map(({ x, w, mat }) => run(() => chip(o, x + w / 2, w, BAR, RISE, k, M.dim, mat, x))) });
+    if (k % 4 === 3) yield;
+  }
   const all = o.i.length;
-  const fresh = rows.map((r) => r.map(({ w, mat }) => run(() => chip(o, w / 2, w, BAR, RISE, rows.length, M.dim, mat))));
+  const fresh: Run[][] = [];
+  for (const [k, r] of rows.entries()) {
+    fresh.push(r.map(({ w, mat }) => run(() => chip(o, w / 2, w, BAR, RISE, rows.length, M.dim, mat))));
+    if (k % 4 === 3) yield;
+  }
+  yield;
   return { m: o.mesh(g), lines, fresh, all };
 }
 
@@ -425,12 +432,11 @@ const CREASE = 0.0016;
 /** A page's moving shapes, and the runs of vertices they lie in. */
 type Cast = { runs: [first: number, n: number][]; parts: { from: number; n: number; at: V2; go: Act["go"] }[] };
 
-
-
 /** Indices to the ink sheet behind a panel. */
 const BACK = 6;
+type Web = { m: Mesh; middles: Run[]; wings: Run[]; cast: Cast[]; drawn: Float32Array; now: Float32Array };
 /** All pages in one mesh: an ink sheet for every panel, which grows into its outline; then every middle, so the file can be drawn in one go; then the wings of each. */
-function web(g: Gfx) {
+function* print(g: Gfx) {
   const o = new Geo();
   const cast = PAGES.map((): Cast => ({ runs: [], parts: [] }));
   for (const c of [...MIDDLE, ...WINGS]) {
@@ -464,9 +470,18 @@ function web(g: Gfx) {
     if (o.n > first) cast[i].runs.push([first, o.n - first]);
     return [from, o.i.length];
   };
-  const middles = PAGES.map((_, i) => press(i, [MIDDLE[i]]));
-  const wings = PAGES.map((_, i) => press(i, WINGS));
-  return { m: o.mesh(g, true), middles, wings, cast, drawn: Float32Array.from(o.v), now: Float32Array.from(o.v) };
+  const middles: Run[] = [];
+  for (const [i, c] of MIDDLE.entries()) {
+    middles.push(press(i, [c]));
+    yield;
+  }
+  const wings: Run[] = [];
+  for (const i of PAGES.keys()) {
+    wings.push(press(i, WINGS));
+    yield;
+  }
+  const drawn = new Float32Array(o.v);
+  return { m: g.mesh(drawn, o.i, LAYOUT, true), middles, wings, cast, drawn, now: drawn.slice() };
 }
 
 /** Write part i of a bone table: m, then a move and a stretch in its own space. */
@@ -529,7 +544,6 @@ const ribbon = (K: Bead[], held: number) => {
  * thing: it thickens, its code stands up, and its slot falls open.
  */
 export class Editor extends World {
-  readonly id = "betaflow";
   private p!: Plan;
   /** When the page folds again, seconds into a round. On a phone it covers the code, so it is out for a shorter time. */
   private fold = 0;
@@ -537,11 +551,11 @@ export class Editor extends World {
   private slab: ReturnType<typeof machine> | null = null;
   private lid: Mesh | null = null;
   private shaft: Mesh | null = null;
-  private code: ReturnType<typeof writing> | null = null;
+  private code: Written | null = null;
   /** The word being written: its row, its place in it, and whether anything of it shows. */
   private pen = { row: 0, word: 0, down: false };
   private rows: Word[][] = [];
-  private web: ReturnType<typeof web>;
+  private web!: Web;
 
   private lead: Mesh | null = null;
   /** Of its free part: the vertices as laid and as bent now, and how firmly the slab holds it at each station. The rest lies on the slab and just goes with it. */
@@ -576,15 +590,14 @@ export class Editor extends World {
   private epoch = -0.7;
   private flow = 0;
 
-  constructor(g: Gfx, k: Kit) {
-    super(g, k);
-    this.web = web(g);
-    PAGES.forEach((_, i) => this.act(i, 0));
-  }
-
-  layout(env: Env) {
-    const { W, H, phone, free, words, ask } = env;
+  *layout(env: Env) {
     const { g } = this;
+    if (!this.web) {
+      this.web = yield* print(g);
+      PAGES.forEach((_, i) => this.act(i, 0));
+      yield;
+    }
+    const { W, H, phone, free, words, ask } = env;
     // All there is between the bar, the words and the button, less a little to sway in.
     const room: Rect = phone ? { x0: W * 0.05, x1: W * 0.97, y0: free.y0 + W * 0.022, y1: free.y1 - W * 0.022 } : { x0: Math.max(words.x1 + 40, W * 0.385), x1: W * 0.97, y0: 64 + H * 0.024, y1: ask.y0 - 12 - H * 0.024 };
     const [wide, high] = [room.x1 - room.x0, room.y1 - room.y0];
@@ -593,10 +606,11 @@ export class Editor extends World {
     const shape = high / wide - 0.092;
     const w = clamp(h0 / shape, w0, w1);
     const p = (this.p = plan(w, clamp(w * shape, h0, h1)));
+    this.detail = [[p.slot.x0 + 0.38, p.slot.y1 - 0.05, 0], 0.48]; // its three buttons, and where the line climbs into the first
     const q = spread(p.w, p.h);
     const px = Math.min(wide / (q.x1 - q.x0), high / (q.y1 - q.y0));
     const at: V2 = [(room.x0 + room.x1 - (q.x0 + q.x1) * px) / 2, (room.y0 + room.y1 - (q.y0 + q.y1) * px) / 2];
-    this.rest(env, { focus: [0, 0, 0], at, px, f: px * AWAY });
+    this.rest(env, { focus: [0, 0, 0], at, px, f: px * AWAY, win: phone ? undefined : Math.max((H * 0.36) / px, p.w * 0.56) });
     // We fall toward the slab itself, and move over to where it rests only at the end.
     this.axis = [0.05, -0.03];
     this.fold = phone ? 3.2 : 4.65;
@@ -630,9 +644,12 @@ export class Editor extends World {
       { ...MAT.pale, from: DARK, full: 0.9, rim: 0 },
     ]);
     for (const m of [this.slab?.m, this.lid, this.shaft, this.code?.m]) g.free(m);
+    yield;
     this.slab = machine(g, p);
+    yield;
     this.rows = CODE.slice(0, p.rows).map((s) => tokens(s, p));
-    this.code = writing(g, p, this.rows);
+    this.code = yield* writing(g, p, this.rows);
+    yield;
     this.bCode = bones(this.rows.length + 1);
     const lid = new Geo();
     patch(lid, opening(p.slot, 0.003), 0, 0, M.ink);
@@ -640,11 +657,11 @@ export class Editor extends World {
     this.eye = m4.pt(REST_INV, this.X);
     this.vanish = [(p.slot.x0 + p.slot.x1) / 2 + 0.03, p.slot.y1 - 0.07, 0];
     this.drop = (this.vanish[1] - mix(p.slot.y0, p.slot.y1, 0.4)) * NEAR + PH / 2;
+    yield;
     this.shaft = this.dig();
-    this.run(phone ? 0 : 0.2);
+    yield;
+    yield* this.run(phone ? 0 : 0.2);
   }
-
-
 
   /** The walls behind the slot: the same opening all the way down, engraved around, fading into the dark. */
   private dig(): Mesh {
@@ -710,7 +727,7 @@ export class Editor extends World {
    * onto the slab; then its route there. `lift` is how much it comes down on
    * its way in, where there is screen to the right of the slab.
    */
-  private run(lift: number) {
+  private *run(lift: number) {
     const on = this.route();
     const e = this.entry();
     const face = m4.dir(REST, [0, 0, 1]);
@@ -731,6 +748,7 @@ export class Editor extends World {
       .slice(0, -1)
       .map((q): Bead => ({ p: [q[0], q[1], q[2]], u: [q[3], q[4], q[5]], w: q[6] }));
     const all = [...free, ...on.map((b): Bead => ({ ...b, p: m4.pt(REST, b.p), u: m4.dir(REST, b.u) }))];
+    yield;
     const o = ribbon(all, free.length);
     this.track = on;
     this.before = free.length;

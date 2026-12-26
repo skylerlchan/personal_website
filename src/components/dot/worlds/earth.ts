@@ -3,7 +3,7 @@ import { LAYOUT } from "../geo";
 import type { Gfx, Mesh, Prog } from "../gl";
 import { clamp, m4, mix, relax, rng, spline, ss, TAU, v3, type M4, type RGB, type V2, type V3 } from "../math";
 import { RIM, World, type Env, type Knot, type Portal, type Rect, type View } from "../world";
-import { LAND } from "./data";
+import { LAND } from "./land";
 
 const RAD = Math.PI / 180;
 /** The globe has radius 1 and sits at the origin. We rest this far from it, on every screen; from so close a ball looks a little larger than it is. */
@@ -49,15 +49,15 @@ const meet = ([x, y]: V2, radius: number) => {
 
 /** The Earth, and high above it the line: a ribbon that takes the edge off the sunlight. It winds in on a hurricane, and the eye of the storm is the way on. */
 export class Earth extends World {
-  readonly id = "hmei";
-  private p: Record<"storm" | "calm" | "air" | "wall" | "rain", Prog>;
-  private storm: Mesh;
-  private calm: Mesh;
+  detail: World["detail"] = [[0.05, 0.13, 0], 1.07];
+  private p: Record<"storm" | "wall" | "calm" | "rain", Prog>;
+  private storm!: Mesh;
+  private calm!: Mesh;
   private air: Mesh;
-  private wall: Mesh;
+  private wall!: Mesh;
   private land: Land;
   private veil: Veil;
-  private noise: WebGLTexture;
+  private noise!: WebGLTexture;
   private drops: Mesh;
   private ribbon: Ribbon | null = null;
   private mats!: Packed;
@@ -69,27 +69,33 @@ export class Earth extends World {
   /** How far the storm has stirred the sea, in radians at its edge. */
   private stir = 0;
   private flow = 0;
-  private wet = false;
 
   constructor(g: Gfx, k: Kit) {
     super(g, k);
     this.p = {
       storm: g.program(SHELL, "#define STORM\n" + GROUND),
-      calm: g.program(SHELL, GROUND),
-      air: g.program(RING_OF_AIR, AIR),
       wall: g.program(WELL, WALL),
+      calm: g.program(SHELL, GROUND),
       rain: g.program(RAIN, DROP),
     };
-    [this.storm, this.calm] = shells(g);
     this.air = hoop(g);
-    this.wall = well(g);
-    this.land = new Land(g);
-    this.veil = new Veil(g);
-    this.noise = noiseMap(g);
+    const drawn = g.program(FLAT, DRAWN);
+    // The storm can draw what is calm, only slower, and it rains when we leave. A driver that works beside us has all of them as soon.
+    if (!g.aside) this.first = [this.p.storm, this.p.wall, drawn, k.flatP, k.solidP];
+    this.land = new Land(g, drawn);
+    this.veil = new Veil(g, drawn);
     this.drops = rainfall(g, 130);
   }
 
-  layout(env: Env) {
+  *layout(env: Env) {
+    const { g } = this;
+    this.land.flat ??= texture(g, LAND.w, LAND.h, yield* landMap(), g.gl.CLAMP_TO_EDGE);
+    yield;
+    this.noise ??= texture(g, NOISE, NOISE, yield* noiseMap(), g.gl.REPEAT);
+    yield;
+    if (!this.storm) [this.storm, this.calm] = yield* shells(g);
+    this.wall ??= yield* well(g);
+    yield;
     const [cx, cy, r] = fit(env);
     const R = r / BIG;
     const off = r * BIG; // seen from the side, its outline sits a little farther over than its middle
@@ -105,12 +111,16 @@ export class Earth extends World {
       { ...flat(this.lineOut), under: { light: this.lineIn, lo: 1, hi: 1 } }, // each face is hemmed with the other's ink
       { ...outside, from: -1, full: 0.4, under: { ...inside, lo: 0.55 } }, // on the way in and down the well it brings its own light
     ]);
+    yield;
     const path = spline(
       this.coil((RISE - STORM[1] * BIG) * BIG).map((k) => [...k.p, ...v3.norm(k.up), Math.log(k.w), k.free ?? 0, k.lit ?? 0]),
       12,
     );
+    yield;
+    const smooth = relax(even(path, 370), 6);
+    yield;
     this.ribbon?.free();
-    this.ribbon = new Ribbon(this.g, relax(even(path, 370), 6), this.X[2] + this.e);
+    this.ribbon = new Ribbon(g, smooth, this.X[2] + this.e);
   }
 
   /**
@@ -199,7 +209,6 @@ export class Earth extends World {
   update(t: number, dt: number) {
     const { leave, arrive } = this;
     this.t = t;
-    this.land.lay();
     this.veil.fresh = false;
     // The lines on the ribbon run at 16 pixels a second on every screen: any faster and they jump more than their own width from frame to frame, and flicker. Close up they stop.
     this.flow -= dt * 16 * (this.dt / this.f) * (1 - ss(0, 0.25, leave));
@@ -218,6 +227,7 @@ export class Earth extends World {
 
   /** The one shadow here is the ribbon's on the ground, and it is soft: a small picture of it does. */
   shade() {
+    this.land.lay();
     if (this.leave < 0.5) this.veil.draw(this.ribbon!.mesh);
   }
 
@@ -233,16 +243,19 @@ export class Earth extends World {
     const far = v3.len(o.eye);
     const u = { uVP: o.vp, uX: o.eye, uPix: 1 / cam.f / g.dpr, uSun: SUN, uInk: INK, uPap: CREAM, uP: o.pitch, uT: this.t };
     g.gl.enable(g.gl.CULL_FACE);
-    if (far > 1.3) {
-      g.use(this.p.air, u); // from any closer it is out of the picture
-      g.draw(this.air);
-    }
     if (far > 1) {
-      const ground = { ...u, uG: this.G, uPole: this.pole, uLow: Math.asin(this.pole[2]), uStir: this.stir, uNoise: g.tex(2, this.noise), uVeil: g.tex(1, this.veil.map), uLand: g.tex(0, this.land.map), uCast: this.veil.fresh ? 0.7 : 0 };
+      const ground = { ...u, uAir: 0, uG: this.G, uPole: this.pole, uLow: Math.asin(this.pole[2]), uStir: this.stir, uNoise: g.tex(2, this.noise), uVeil: g.tex(1, this.veil.map), uLand: g.tex(0, this.land.map), uCast: this.veil.fresh ? 0.7 : 0 };
       g.use(this.p.storm, ground);
       g.draw(this.storm);
-      g.use(this.p.calm, ground);
+      const calm = g.has(this.p.calm) ? this.p.calm : this.p.storm;
+      g.use(calm, ground);
       g.draw(this.calm);
+      if (far > 1.3) {
+        // From any closer it is out of the picture.
+        facing(g, this.air, o.eye, u.uPix);
+        g.set(calm, { uAir: 1 });
+        g.draw(this.air);
+      }
     }
     g.use(this.p.wall, { ...u, uTurn: (this.t * 0.22) % TAU, uB: BILLOWS });
     g.draw(this.wall);
@@ -260,20 +273,19 @@ export class Earth extends World {
     g.gl.enable(g.gl.DEPTH_TEST);
   }
 
-  /** The same drops, dark, where they pass in front of the next world. */
+  /** The same drops where they pass in front of the next world, in the ink that shows on it. */
   over(v: View) {
     if (v.lvl) return;
     const { gl } = this.g;
     gl.stencilFunc(gl.LESS, v.lvl, 255);
-    this.rain(v, INK);
+    this.rain(v, this.into === INK ? CREAM : INK);
   }
 
   /** `edge` widens the drops by up to that many CSS pixels, for a dark outline. */
   private rain(v: View, ink: RGB, edge = 0) {
     const { g } = this;
     const k = ss(0.18, 0.34, this.leave);
-    if (k <= 0 && this.wet) return;
-    this.wet = true; // the first time it is drawn with no width, so the shader is ready before we fall
+    if (k <= 0) return;
     g.use(this.p.rain, {
       uVP: v.vp,
       uView: [g.cv.width / 2, g.cv.height / 2, v.cam.f * g.dpr],
@@ -499,7 +511,7 @@ const ROUND = 72;
  * draw. Every pixel finds its own place on the true ball, so they stand a
  * hair proud of it.
  */
-function shells(g: Gfx): [Mesh, Mesh] {
+function* shells(g: Gfx): Generator<void, [Mesh, Mesh]> {
   const at = (tilt: number, a: number): V3 => {
     const side = v3.add(v3.mul(ACROSS, Math.cos(a)), [0, Math.sin(a), 0]);
     return v3.add(v3.mul(UP, Math.cos(tilt)), v3.mul(side, Math.sin(tilt)));
@@ -526,7 +538,10 @@ function shells(g: Gfx): [Mesh, Mesh] {
       }
     return g.mesh(v, idx, [3]);
   };
-  return [shell(6, (i, k) => mix(lip[i][0], calm[i], k), (k) => k), shell(26, (i, k) => mix(calm[i], Math.PI, k), () => 1)];
+  yield;
+  const near = shell(6, (i, k) => mix(lip[i][0], calm[i], k), (k) => k);
+  yield;
+  return [near, shell(26, (i, k) => mix(calm[i], Math.PI, k), () => 1)];
 }
 
 /** Where the wall of the well comes out of the ground, at this angle about its axis. */
@@ -540,11 +555,29 @@ function brim(a: number): V3 {
   return [STORM[0] + r * Math.cos(a), STORM[1] + r * Math.sin(a), z];
 }
 
-/** The edge of the air: a flat ring, its corners as angle and side. */
+/** The edge of the air: a flat ring in as many pieces, a little wider than the line it is there for. */
+const HOOP = 120;
 function hoop(g: Gfx): Mesh {
-  const n = 120;
-  const idx = Array.from({ length: n }, (_, i) => [2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 2, 2 * i + 1, 2 * i + 3]).flat();
-  return g.mesh(Array.from({ length: 2 * n + 2 }, (_, i) => [((i >> 1) / n) * TAU, i % 2]).flat(), idx, [2]);
+  const idx = Array.from({ length: HOOP }, (_, i) => [2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 2, 2 * i + 1, 2 * i + 3]).flat();
+  return g.mesh(ring, idx, [3], true);
+}
+const ring = new Float32Array((HOOP + 1) * 6);
+/** Turn it to face the eye. `pix` is the width of a pixel at distance 1. */
+function facing(g: Gfx, hoop: Mesh, eye: V3, pix: number) {
+  const far = v3.len(eye);
+  const z = v3.mul(eye, 1 / far);
+  const x = v3.norm(v3.cross([0, 1, 0], z));
+  const y = v3.cross(z, x);
+  for (const side of [0, 1]) {
+    const r = 1.018 + (side - 0.5) * (0.012 + 2.5 * far * pix);
+    const s = r / far;
+    const c = Math.sqrt(1 - s * s);
+    for (let i = 0; i <= HOOP; i++) {
+      const [u, v] = [c * Math.cos((i / HOOP) * TAU), c * Math.sin((i / HOOP) * TAU)];
+      for (let k = 0; k < 3; k++) ring[(2 * i + side) * 3 + k] = r * (x[k] * u + y[k] * v + s * z[k]);
+    }
+  }
+  g.refill(hoop, ring);
 }
 
 /**
@@ -581,7 +614,7 @@ const BILLOWS = new Float32Array(
  * a pixel need not look for them. There is room for eight; what lies under
  * those is never seen.
  */
-function well(g: Gfx): Mesh {
+function* well(g: Gfx): Generator<void, Mesh> {
   const rows = 24;
   const [from, to] = [-0.6, TURNS * 1.03]; // from above the highest point of the lip to just under the foot
   const columns = ROUND / 2; // two quads wide each, to be round
@@ -590,37 +623,40 @@ function well(g: Gfx): Mesh {
   const v: number[] = [];
   const idx: number[] = [];
   const seen: { n: number; turn: number }[] = [];
-  for (let j = 0; j < rows; j++)
-    for (let i = 0; i < columns; i++) {
-      const a = (2 * i + 1) * ha - Math.PI;
-      const q = from + (2 * j + 1) * hq;
-      seen.length = 0;
-      let whole = -1;
-      for (let n = 0; n < COUNT; n++) {
-        const down = Math.abs(q - BILLOWS[n * 4 + 1]);
-        if (down > 2) continue;
-        const turn = Math.round((BILLOWS[n * 4] - a) / TAU);
-        const round = Math.abs(a - BILLOWS[n * 4] + TAU * turn);
-        const size = BILLOWS[n * 4 + 2];
-        const x = 1 / (WIDTH[0] + (WIDTH[1] - WIDTH[0]) * size);
-        const y = 1 / (HEIGHT[0] + (HEIGHT[1] - HEIGHT[0]) * size);
-        if ((Math.max(0, round - ha) * x) ** 2 + (Math.max(0, down - hq) * y) ** 2 > (SHADE + 0.03) ** 2) continue;
-        seen.push({ n, turn });
-        if (((round + ha) * x) ** 2 + ((down + hq) * y) ** 2 < (1 - PUFF) ** 2) whole = Math.max(whole, n);
-      }
-      // Each turn lies over the one below, and in a turn each billow lies over the one before.
-      seen.sort((x, y) => x.turn - y.turn || y.n - x.n);
-      if (whole >= 0) seen.length = seen.findIndex((b) => b.n === whole) + 1; // nothing shows from under one that covers the whole cell
-      const pack = (k: number) => {
-        let sum = 0;
-        for (let c = 3; c >= 0; c--) sum = sum * 64 + (seen[k + c]?.n ?? 63);
-        return sum;
-      };
-      const [near, far] = [pack(0), pack(4)];
-      const k = v.length / 4;
-      for (const x of [a - ha, a, a + ha]) v.push(x, q - hq, near, far, x, q + hq, near, far);
-      for (const c of [k, k + 2]) idx.push(c, c + 2, c + 1, c + 1, c + 2, c + 3);
+  const cell = (i: number, j: number) => {
+    const a = (2 * i + 1) * ha - Math.PI;
+    const q = from + (2 * j + 1) * hq;
+    seen.length = 0;
+    let whole = -1;
+    for (let n = 0; n < COUNT; n++) {
+      const down = Math.abs(q - BILLOWS[n * 4 + 1]);
+      if (down > 2) continue;
+      const turn = Math.round((BILLOWS[n * 4] - a) / TAU);
+      const round = Math.abs(a - BILLOWS[n * 4] + TAU * turn);
+      const size = BILLOWS[n * 4 + 2];
+      const x = 1 / (WIDTH[0] + (WIDTH[1] - WIDTH[0]) * size);
+      const y = 1 / (HEIGHT[0] + (HEIGHT[1] - HEIGHT[0]) * size);
+      if ((Math.max(0, round - ha) * x) ** 2 + (Math.max(0, down - hq) * y) ** 2 > (SHADE + 0.03) ** 2) continue;
+      seen.push({ n, turn });
+      if (((round + ha) * x) ** 2 + ((down + hq) * y) ** 2 < (1 - PUFF) ** 2) whole = Math.max(whole, n);
     }
+    // Each turn lies over the one below, and in a turn each billow lies over the one before.
+    seen.sort((x, y) => x.turn - y.turn || y.n - x.n);
+    if (whole >= 0) seen.length = seen.findIndex((b) => b.n === whole) + 1; // nothing shows from under one that covers the whole cell
+    const pack = (k: number) => {
+      let sum = 0;
+      for (let c = 3; c >= 0; c--) sum = sum * 64 + (seen[k + c]?.n ?? 63);
+      return sum;
+    };
+    const [near, far] = [pack(0), pack(4)];
+    const k = v.length / 4;
+    for (const x of [a - ha, a, a + ha]) v.push(x, q - hq, near, far, x, q + hq, near, far);
+    for (const c of [k, k + 2]) idx.push(c, c + 2, c + 1, c + 1, c + 2, c + 3);
+  };
+  for (let j = 0; j < rows; j++) {
+    if (j % 6 === 0) yield;
+    for (let i = 0; i < columns; i++) cell(i, j);
+  }
   return g.mesh(v, idx, [2, 2]);
 }
 
@@ -649,17 +685,18 @@ function onto({ gl }: Gfx, fb: WebGLFramebuffer, size: number) {
 class Land {
   readonly map: WebGLTexture;
   private fb: WebGLFramebuffer | null;
-  private flat: WebGLTexture;
-  private p: Prog;
+  /** The map as it is worked out, north on top. */
+  flat?: WebGLTexture;
   /** The map's own axes in globe directions: right, up and toward us. */
   private axes: M4;
 
-  constructor(private g: Gfx) {
+  constructor(
+    private g: Gfx,
+    private p: Prog,
+  ) {
     const { tex, fb } = canvas(g, MAP, g.gl.RGBA8);
     this.map = tex;
     this.fb = fb;
-    this.flat = landMap(g);
-    this.p = g.program(SQUARE, LAY);
     const [a, b] = [LAT, LON];
     this.axes = m4.basis([-Math.sin(b), 0, Math.cos(b)], [-Math.sin(a) * Math.cos(b), Math.cos(a), -Math.sin(a) * Math.sin(b)], [Math.cos(a) * Math.cos(b), Math.sin(a), Math.cos(a) * Math.sin(b)], [0, 0, 0]);
   }
@@ -670,12 +707,13 @@ class Land {
     if (!fb) return;
     const { gl } = g;
     onto(g, fb, MAP);
-    g.use(this.p, { uFlat: g.tex(0, this.flat), uAxes: this.axes });
+    g.use(this.p, { uDo: 0, uM: m4.id(), uFrom: g.tex(0, this.flat!), uAxes: this.axes });
+    if (!g.may()) return;
     g.draw(g.quad);
     gl.bindTexture(gl.TEXTURE_2D, this.map);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.deleteFramebuffer(fb);
-    gl.deleteTexture(this.flat);
+    gl.deleteTexture(this.flat!);
     this.fb = null;
   }
 
@@ -695,26 +733,26 @@ class Veil {
   fresh = false;
   private sharp: { tex: WebGLTexture; fb: WebGLFramebuffer };
   private soft: { tex: WebGLTexture; fb: WebGLFramebuffer };
-  private cut: Prog;
-  private blur: Prog;
 
-  constructor(private g: Gfx) {
+  constructor(
+    private g: Gfx,
+    private p: Prog,
+  ) {
     this.sharp = canvas(g, 2 * VEIL, g.gl.R8);
     this.soft = canvas(g, VEIL, g.gl.R8);
     this.map = this.soft.tex;
-    this.cut = g.program(ABOVE, CUT);
-    this.blur = g.program(SQUARE, BLUR);
   }
 
   draw(ribbon: Mesh) {
-    const { g } = this;
+    const { g, p } = this;
     onto(g, this.sharp.fb, 2 * VEIL);
     g.gl.clearColor(1, 1, 1, 1);
     g.gl.clear(g.gl.COLOR_BUFFER_BIT);
-    g.use(this.cut, { uX: SUN_X, uY: SUN_Y, uZ: SUN });
+    // (Whatever it draws into may not even lie at hand to be read.)
+    g.use(p, { uDo: 1, uM: FROM_SUN, uFrom: g.tex(0, this.map) });
     g.draw(ribbon);
     onto(g, this.soft.fb, VEIL);
-    g.use(this.blur, { uSharp: g.tex(0, this.sharp.tex) });
+    g.use(p, { uDo: 2, uM: m4.id(), uFrom: g.tex(0, this.sharp.tex) });
     g.draw(g.quad);
     this.fresh = true;
   }
@@ -723,7 +761,7 @@ class Veil {
 const VEIL = 192;
 
 /** The world as a picture, north on top: how much land in red, hills in green, and in blue the land with its lakes filled in. */
-function landMap(g: Gfx): WebGLTexture {
+function* landMap(): Generator<void, Uint8Array> {
   const { w, h, runs } = LAND;
   const b = atob(runs);
   const land = new Float32Array(w * h);
@@ -744,15 +782,28 @@ function landMap(g: Gfx): WebGLTexture {
     on ^= 1;
   }
   // Softened, so shores run round and specks of islands sink below the line where land begins.
-  const soft = soften(land, w, h);
+  const soft = yield* soften(land, w, h);
   const o = new Uint8Array(w * h * 4);
-  for (let q = 0; q < w * h; q++) {
-    o[q * 4] = o[q * 4 + 2] = soft[q] * 255;
-    o[q * 4 + 1] = 128;
+  const row = (q: number) => {
+    for (const end = q + w; q < end; q++) {
+      o[q * 4] = o[q * 4 + 2] = soft[q] * 255;
+      o[q * 4 + 1] = 128;
+    }
+  };
+  for (let y = 0; y < h; y++) {
+    if (y % 90 === 0) yield;
+    row(y * w);
   }
-  for (const l of LAKES) lake(o, w, l);
-  for (const r of RANGES) range(o, w, r);
-  return texture(g, w, h, o, g.gl.CLAMP_TO_EDGE);
+  for (const l of LAKES) {
+    yield;
+    lake(o, w, l);
+  }
+  for (const r of RANGES)
+    for (let i = 0; i + 3 < r.length; i += 2) {
+      yield;
+      range(o, w, r.slice(i, i + 4));
+    }
+  return o;
 }
 
 /** Water the map leaves out or blurs: shores as longitude and latitude. Superior, Michigan with Huron, Erie, Ontario, the Gulf of California. */
@@ -791,46 +842,53 @@ const RANGES = [
   [-85, 35, -81, 37.5, -77, 41, -72, 44],
 ];
 /** Hills as an engraver cuts them: a sharp crest, bright toward the sun, with shade falling off its far side. 128 is flat. */
-function range(map: Uint8Array, w: number, R: number[]) {
-  for (let i = 0; i + 3 < R.length; i += 2) {
-    const [x0, y0, x1, y1] = R.slice(i, i + 4);
-    const k = Math.cos(((y0 + y1) / 2) * RAD);
-    const len = Math.hypot((x1 - x0) * k, y1 - y0);
-    const ux = ((x1 - x0) * k) / len;
-    const uy = (y1 - y0) / len;
-    for (let y = Math.floor((86 - Math.max(y0, y1)) * 2); y <= (94 - Math.min(y0, y1)) * 2; y++)
-      for (let x = Math.floor((Math.min(x0, x1) + 172) * 2); x <= (Math.max(x0, x1) + 188) * 2; x++) {
-        // How far along the crest, and how far to its shaded side.
-        const dx = (x / 2 - 180 - x0) * k;
-        const dy = 90 - y / 2 - y0;
-        const s = dx * ux + dy * uy;
-        const d = dy * ux - dx * uy;
-        if (s < -0.3 || s > len + 0.3 || d < -1.2) continue;
-        const spur = y0 + uy * s;
-        const far = 2.4 + 1.6 * Math.abs(Math.sin(spur * 1.9) * Math.sin(spur * 0.83 + 1));
-        const q = (y * w + x) * 4 + 1;
-        if (d > 0) map[q] = Math.min(map[q], 128 - 74 * Math.max(0, 1 - d / far));
-        else if (map[q] >= 128) map[q] = Math.max(map[q], 128 + 34 * (1 + d / 1.2));
-      }
-  }
+function range(map: Uint8Array, w: number, [x0, y0, x1, y1]: number[]) {
+  const k = Math.cos(((y0 + y1) / 2) * RAD);
+  const len = Math.hypot((x1 - x0) * k, y1 - y0);
+  const ux = ((x1 - x0) * k) / len;
+  const uy = (y1 - y0) / len;
+  for (let y = Math.floor((86 - Math.max(y0, y1)) * 2); y <= (94 - Math.min(y0, y1)) * 2; y++)
+    for (let x = Math.floor((Math.min(x0, x1) + 172) * 2); x <= (Math.max(x0, x1) + 188) * 2; x++) {
+      // How far along the crest, and how far to its shaded side.
+      const dx = (x / 2 - 180 - x0) * k;
+      const dy = 90 - y / 2 - y0;
+      const s = dx * ux + dy * uy;
+      const d = dy * ux - dx * uy;
+      if (s < -0.3 || s > len + 0.3 || d < -1.2) continue;
+      const spur = y0 + uy * s;
+      const far = 2.4 + 1.6 * Math.abs(Math.sin(spur * 1.9) * Math.sin(spur * 0.83 + 1));
+      const q = (y * w + x) * 4 + 1;
+      if (d > 0) map[q] = Math.min(map[q], 128 - 74 * Math.max(0, 1 - d / far));
+      else if (map[q] >= 128) map[q] = Math.max(map[q], 128 + 34 * (1 + d / 1.2));
+    }
 }
 
 /** A soft mean over five cells each way. Where the map begins and ends, at the poles and in the far Pacific, we never look. */
-function soften(a: Float32Array, w: number, h: number): Float32Array {
+function* soften(a: Float32Array, w: number, h: number): Generator<void, Float32Array> {
   const b = new Float32Array(w * h);
   const c = new Float32Array(w * h);
-  for (let q = 2; q < w * h - 2; q++) b[q] = (a[q - 2] + a[q + 2] + 3 * (a[q - 1] + a[q + 1]) + 4 * a[q]) / 12;
-  for (let q = 2 * w; q < w * (h - 2); q++) c[q] = (b[q - 2 * w] + b[q + 2 * w] + 3 * (b[q - w] + b[q + w]) + 4 * b[q]) / 12;
+  /** Row y of one from the other, over cells that lie s apart. */
+  const row = (from: Float32Array, to: Float32Array, y: number, s: number) => {
+    const end = Math.min((y + 1) * w, w * h - 2 * s);
+    for (let q = Math.max(y * w, 2 * s); q < end; q++) to[q] = (from[q - 2 * s] + from[q + 2 * s] + 3 * (from[q - s] + from[q + s]) + 4 * from[q]) / 12;
+  };
+  for (const s of [1, w])
+    for (let y = 0; y < h; y++) {
+      if (y % 45 === 0) yield;
+      if (s === 1) row(a, b, y, s);
+      else row(b, c, y, s);
+    }
   return c;
 }
 
-/** Smooth noise that tiles. */
-function noiseMap(g: Gfx): WebGLTexture {
-  const n = 128;
+/** Smooth noise that tiles, and its size. */
+const NOISE = 128;
+function* noiseMap(): Generator<void, Uint8Array> {
+  const n = NOISE;
   const a = new Float32Array(n * n);
   const rnd = rng(7);
-  let amp = 1;
-  for (let k = 4; k <= 64; k *= 2) {
+  /** Add k by k bumps of this height. */
+  const add = (k: number, high: number) => {
     const G = Float32Array.from({ length: k * k }, rnd);
     const step = n / k;
     for (let y = 0; y < n; y++) {
@@ -841,20 +899,21 @@ function noiseMap(g: Gfx): WebGLTexture {
         const i1 = (i + 1) % k;
         const from = mix(G[j * k + i], G[j1 + i], v);
         const to = mix(G[j * k + i1], G[j1 + i1], v);
-        for (let x = 0; x < step; x++) a[y * n + i * step + x] += amp * mix(from, to, ss(0, 1, x / step));
+        for (let x = 0; x < step; x++) a[y * n + i * step + x] += high * mix(from, to, ss(0, 1, x / step));
       }
     }
+  };
+  let amp = 1;
+  for (let k = 4; k <= 64; k *= 2) {
+    add(k, amp);
     amp *= 0.55;
+    yield;
   }
-  let lo = 9;
-  let hi = -9;
-  for (const v of a) {
-    lo = Math.min(lo, v);
-    hi = Math.max(hi, v);
-  }
+  const lo = a.reduce((x, y) => Math.min(x, y), 9);
+  const hi = a.reduce((x, y) => Math.max(x, y), -9);
   const o = new Uint8Array(n * n * 4);
-  for (let i = 0; i < n * n; i++) o[i * 4] = ((a[i] - lo) / (hi - lo)) * 255;
-  return texture(g, n, n, o, g.gl.REPEAT);
+  a.forEach((v, i) => (o[i * 4] = ((v - lo) / (hi - lo)) * 255));
+  return o;
 }
 
 /** `wrap` is for up and down; sideways it always goes round. */
@@ -894,17 +953,22 @@ void main(){float y=vD.y,s=y<0.?sqrt(max(1.-y*y,0.)):mix(1.,.12,pow(min(y/vD.z,1
 
 // ---- The pictures drawn beforehand
 
-const SQUARE = `layout(location=0) in vec2 aP;out vec2 vP;void main(){vP=aP;gl_Position=vec4(aP,0.,1.);}`;
-/** Equal areas: a point at angle b from the middle lies 2 sin(b/2) out. */
-const LAY = `uniform sampler2D uFlat;uniform mat4 uAxes;in vec2 vP;out vec4 o;
-void main(){vec2 p=vP*${num(SPAN)};float r=min(dot(p,p),4.);vec3 g=mat3(uAxes)*vec3(p*sqrt(1.-r*.25),1.-r*.5);
- o=textureLod(uFlat,vec2(.5+atan(g.z,g.x)/6.2831853,.5-asin(clamp(g.y,-1.,1.))/3.1415927),0.);}`;
-
-const ABOVE = `layout(location=0) in vec3 aP;uniform vec3 uX,uY,uZ;out vec3 vP;void main(){vP=vec3(dot(aP,uX),dot(aP,uY),dot(aP,uZ));gl_Position=vec4(vP.xy,0.,1.);}`;
-/** Only what is above the ground is in the way. */
-const CUT = `in vec3 vP;out vec4 o;void main(){if(vP.z<.016+sqrt(max(1.-dot(vP.xy,vP.xy),0.)))discard;o=vec4(0.);}`;
-const BLUR = `uniform sampler2D uSharp;in vec2 vP;out vec4 o;
-void main(){float s=0.;for(int i=0;i<16;i++){float a=float(i)*2.4,r=sqrt((float(i)+.5)/16.)*.0204;s+=textureLod(uSharp,vP*.5+.5+r*vec2(cos(a),sin(a)),0.).r;}o=vec4(s/16.);}`;
+/** As the sun sees the scene, from straight above the middle of what it lights. */
+const FROM_SUN = m4.rigidInv(m4.basis(SUN_X, SUN_Y, SUN, [0, 0, 0]));
+const FLAT = `layout(location=0) in vec3 aP;uniform mat4 uM;out vec3 vP;void main(){vP=(uM*vec4(aP,1.)).xyz;gl_Position=vec4(vP.xy,0.,1.);}`;
+/**
+ * All of them with one program, because the shortest takes a phone 12 ms.
+ * uDo 0, the map: equal areas, a point at angle b from the middle lies
+ * 2 sin(b/2) out. 1, what the ribbon keeps from the sun: only what is above
+ * the ground is in the way. 2, the same, blurred.
+ */
+const DRAWN = `uniform sampler2D uFrom;uniform mat4 uAxes;uniform int uDo;in vec3 vP;out vec4 o;
+void main(){
+ if(uDo==0){vec2 p=vP.xy*${num(SPAN)};float r=min(dot(p,p),4.);vec3 g=mat3(uAxes)*vec3(p*sqrt(1.-r*.25),1.-r*.5);
+  o=textureLod(uFrom,vec2(.5+atan(g.z,g.x)/6.2831853,.5-asin(clamp(g.y,-1.,1.))/3.1415927),0.);}
+ else if(uDo==1){if(vP.z<.016+sqrt(max(1.-dot(vP.xy,vP.xy),0.)))discard;o=vec4(0.);}
+ else{float s=0.;for(int i=0;i<16;i++){float a=float(i)*2.4,r=sqrt((float(i)+.5)/16.)*.0204;s+=textureLod(uFrom,vP.xy*.5+.5+r*vec2(cos(a),sin(a)),0.).r;}o=vec4(s/16.);}
+}`;
 
 // ---- The globe
 
@@ -912,19 +976,6 @@ void main(){float s=0.;for(int i=0;i<16;i++){float a=float(i)*2.4,r=sqrt((float(
 const SCENE = PLACE + `uniform vec3 uX,uSun,uInk,uPap;uniform float uPix,uP,uT;in vec3 vP;out vec4 o;
 `;
 const SHELL = `layout(location=0) in vec3 aP;uniform mat4 uVP;out vec3 vP;void main(){vP=aP;gl_Position=uVP*vec4(aP,1.);}`;
-
-/** The edge of the air: a line a hair above the ground, thicker toward the sun. The ring it is drawn on is a little wider, and turned to face us. */
-const RING_OF_AIR = `layout(location=0) in vec2 aP;uniform mat4 uVP;uniform vec3 uX;uniform float uPix;out vec3 vP;
-void main(){
- float far=length(uX),r=1.018+(aP.y-.5)*(.012+2.5*far*uPix),s=r/far;vec3 z=uX/far,x=normalize(cross(vec3(0.,1.,0.),z)),y=cross(z,x);
- vP=r*(sqrt(1.-s*s)*(x*cos(aP.x)+y*sin(aP.x))+s*z);gl_Position=uVP*vec4(vP,1.);
-}`;
-const AIR =
-  SCENE +
-  `void main(){
- vec3 d=normalize(vP-uX);float b=dot(uX,d),lim=sqrt(max(0.,dot(uX,uX)-b*b));
- o=vec4(mix(uInk,uPap,clamp(.5+(abs(lim-1.018)-.0008-.0035*smoothstep(-.5,.7,dot(normalize(uX-d*b),uSun)))/(b*uPix),0.,1.)),1.);
-}`;
 
 const WELL =
   PLACE +
@@ -968,11 +1019,11 @@ void main(){
  o=vec4(mix(uInk,uPap,eng(h,g,clamp(t,0.,1.),uP)*clamp(.5-h/g,0.,1.)),1.);
 }`;
 
-/** Sea, land and, with STORM, the storm. */
+/** Sea, land and, with STORM, the storm. Or, with uAir, the edge of the air: a line a hair above the ground, thicker toward the sun. */
 const GROUND =
   ENG +
   SCENE +
-  `uniform mat3 uG;uniform vec3 uPole;uniform float uLow,uStir,uCast;uniform sampler2D uLand,uVeil,uNoise;
+  `uniform mat3 uG;uniform vec3 uPole;uniform float uLow,uStir,uCast,uAir;uniform sampler2D uLand,uVeil,uNoise;
 // The wind. Every engraved line carries its own train of gusts, blunt in front and long behind, so the lines themselves seem
 // to run: west in the trades, east nearer the poles, and round the storm against the clock. uLow is the storm's latitude.
 float wind(float h,float g,float lon){
@@ -985,7 +1036,9 @@ float wind(float h,float g,float lon){
 }
 void main(){
  // The mesh only says where to look. The ray from uX along d meets the true ball at n, and a pixel there is w wide.
- vec3 d=normalize(vP-uX);float b=dot(uX,d),D=b*b-dot(uX,uX)+1.,up=sqrt(max(D,0.)),far=-b-up,w=far*uPix/max(up,.02);vec3 n=uX+d*far;
+ vec3 d=normalize(vP-uX);float b=dot(uX,d),lim=sqrt(max(0.,dot(uX,uX)-b*b));
+ if(uAir>0.){o=vec4(mix(uInk,uPap,clamp(.5+(abs(lim-1.018)-.0008-.0035*smoothstep(-.5,.7,dot(normalize(uX-d*b),uSun)))/(b*uPix),0.,1.)),1.);return;}
+ float D=b*b-dot(uX,uX)+1.,up=sqrt(max(D,0.)),far=-b-up,w=far*uPix/max(up,.02);vec3 n=uX+d*far;
  float light=smoothstep(-.1,.34,dot(n,uSun));
  if(light>0.)light*=1.-uCast*(1.-textureLod(uVeil,.5+.5*vec2(dot(n,vec3(${SUN_X.map(num)})),dot(n,vec3(${SUN_Y.map(num)}))),0.).r);
  // Where this is about the eye of the storm, as seen from rest.
@@ -1002,7 +1055,7 @@ void main(){
  // The ground is cut along the parallels, thick over land and thin over sea, and the storm stirs them round with it. m is n along the storm's axes.
  float a=uStir*exp(-pow(max(r-LIP,0.)/.2,1.3)),ca=cos(a),sa=sin(a);vec3 m=vec3(dot(n,vec3(${ACROSS.map(num)})),n.y,dot(n,vec3(${UP.map(num)})));m.xy=vec2(m.x*ca-m.y*sa,m.x*sa+m.y*ca);
  float h=asin(clamp(dot(m,uPole),-1.,1.))*1.5,gh=gr(h);
- vec3 g=uG*n,map=textureLod(uLand,.5+g.xy*inversesqrt(max(.5+.5*g.z,1e-4))*${num(0.5 / SPAN)},log2(max(w*200.,1.))).rgb; // equal areas, see LAY
+ vec3 g=uG*n,map=textureLod(uLand,.5+g.xy*inversesqrt(max(.5+.5*g.z,1e-4))*${num(0.5 / SPAN)},log2(max(w*200.,1.))).rgb; // equal areas, see DRAWN
  float shore=clamp((map.r-.46)/max(fwidth(map.r),1e-4)+.5,0.,1.),coast=(map.b-.46)/max(fwidth(map.b),1e-4),tone=0.;
  if(shore<1.&&light>0.){ // the sea stops short of the coast, so that is crisp; lakes stay black
   float glint=max(dot(n,normalize(uSun-d)),0.),g3=glint*glint*glint,gust=wind(h,gh,atan(m.x,m.z*uPole.y-m.y*uPole.z));
@@ -1013,6 +1066,6 @@ void main(){
 #ifdef STORM
  tone=mix(tone*(1.-gap),eng(ph*8./TAU,gs,clamp(t,.12,1.)*light,uP),clamp(body/fb+.5,0.,1.));
 #endif
- float lim=sqrt(max(0.,dot(uX,uX)-b*b));tone*=clamp((1.-lim)/(-b*uPix)+.5,0.,1.);
+ tone*=clamp((1.-lim)/(-b*uPix)+.5,0.,1.);
  o=vec4(mix(uInk,uPap,tone),1.);
 }`;

@@ -1,19 +1,20 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import Link from "next/link";
-import { SAMPLE_QUESTIONS } from "@/content/starters";
+import type { Entry } from "@/content/resume";
 import { STORY } from "@/content/story";
 import { cited, linkify, paragraphs } from "@/lib/cite";
-import Thinking from "@/components/Thinking";
+import Orb, { type Mood } from "@/components/ask/Orb";
+import "./ask/ask.css";
 
 /**
- * The model, in a drawer on the right.
+ * The chat. On a phone it is the whole screen, beside a wide page it is its
+ * right-hand side, and there the page behind goes to whatever it talks about.
  *
- * Everything the research asked for is still here, just moved off the front
- * page: sources under every answer with the entry's own number, a real Stop
- * that aborts the request server side, failures that hand your question back,
- * and a stream batched to one render per frame.
+ * A sphere is its face (see ask/Orb). Under every answer are the stops it is
+ * about; Stop really aborts the request, a failure hands your question back,
+ * and the stream is batched to one render per frame.
  */
 
 type Turn = { role: "user" | "assistant"; content: string };
@@ -24,59 +25,83 @@ const FAILURES = [
   "Still not working. Skip me and email him at skylerlchan@gmail.com.",
 ];
 
-/** What the front page shows. A source that is not there is named, not linked. */
-const ON_PAGE = new Set(STORY.map((s) => s.id));
+/** The stop of the front page that tells about an entry, if there is one. */
+const stopOf = (e: Entry) => STORY.find((s) => (s.entry ?? s.id) === e.id);
+/** The stops an answer is about. A source that has none is not linked. */
+const stopsOf = (text: string) => cited(text).flatMap((e) => stopOf(e) ?? []);
 
-function Answer({ text, live, onSource }: { text: string; live: boolean; onSource: () => void }) {
-  const sources = cited(text);
+/** A text that comes in lumps, let out a word at a time. */
+function useWords(text: string, live: boolean, onWord: () => void) {
+  const [n, setN] = useState(live ? 0 : Infinity);
+  const words = useRef<string[]>([]);
+  const said = useRef(onWord);
+  useEffect(() => {
+    words.current = text.match(/\S+\s*/g) ?? [];
+    said.current = onWord;
+  });
+  useEffect(() => {
+    if (!live || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    let i = 0;
+    const id = setInterval(() => {
+      const left = words.current.length - i;
+      if (left <= 0) return;
+      i += Math.ceil(left / 45); // never far behind
+      setN(i);
+      said.current();
+    }, 42);
+    return () => clearInterval(id);
+  }, [live]);
+  const all = text.match(/\S+\s*/g) ?? [];
+  return { shown: n >= all.length ? text : all.slice(0, n).join(""), done: n >= all.length };
+}
+
+function Answer({ text, live, busy, old, onWord, onDone, onSource }: { text: string; live: boolean; busy: boolean; old: boolean; onWord: () => void; onDone: (text: string) => void; onSource: () => void }) {
+  // Only an answer that arrived while we watched is spoken; one that is there already is there.
+  const [fresh] = useState(live);
+  const { shown, done } = useWords(text, fresh, onWord);
+  const over = done && !busy && !!text;
+  const told = useRef(false);
+  useEffect(() => {
+    if (!over || !fresh || told.current) return;
+    told.current = true;
+    onDone(text);
+  }, [over, fresh, onDone, text]);
+  if (!shown)
+    return (
+      <p className="mind-a mind-wait" role="status">
+        Thinking
+      </p>
+    );
+  const sources = over ? stopsOf(text) : [];
   return (
-    <div className="py-4">
-      <div aria-live={live ? "polite" : undefined} className="text-[0.9375rem] leading-relaxed text-[var(--dim)]">
-        {text ? (
-          paragraphs(text).map((para, i) => (
-            <p key={i} className={i ? "mt-3" : ""}>
-              {linkify(para).map((piece, j) =>
-                piece.kind === "link" ? (
-                  <a
-                    key={j}
-                    href={piece.href}
-                    target={piece.href?.startsWith("http") ? "_blank" : undefined}
-                    rel="noreferrer"
-                    className="text-[var(--ink)] underline decoration-[var(--line)] underline-offset-4 hover:decoration-current"
-                  >
-                    {piece.value}
-                  </a>
-                ) : (
-                  <span key={j}>{piece.value}</span>
-                ),
-              )}
-            </p>
-          ))
-        ) : (
-          <Thinking />
-        )}
-      </div>
-
-      {sources.length > 0 && (
-        <p className="label mt-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[0.625rem] text-[var(--faint)]">
-          <span>Source</span>
-          {sources.map((e) => {
-            const name = `${e.title}${e.stat ? ` · ${e.stat.value}${e.stat.unit ? ` ${e.stat.unit}` : ""}` : ""}`;
-            return ON_PAGE.has(e.id) ? (
-              <Link
-                key={e.id}
-                href={`/#${e.id}`}
-                onClick={onSource}
-                className="text-[var(--dim)] underline decoration-[var(--line)] underline-offset-4 hover:text-[var(--accent)]"
-              >
-                {name}
-              </Link>
+    <div className={old ? "mind-a mind-old" : "mind-a"}>
+      {paragraphs(shown).map((para, i) => (
+        <p key={i}>
+          {linkify(para).map((piece, j) =>
+            piece.kind === "link" ? (
+              <a key={j} href={piece.href} target={piece.href?.startsWith("http") ? "_blank" : undefined} rel="noreferrer">
+                {piece.value}
+              </a>
+            ) : fresh ? (
+              piece.value.split(/(?<=\s)/).map((w, k) => (
+                <span key={`${j}.${k}`} data-w>
+                  {w}
+                </span>
+              ))
             ) : (
-              <span key={e.id} className="text-[var(--dim)]">
-                {name}
-              </span>
-            );
-          })}
+              piece.value
+            ),
+          )}
+        </p>
+      ))}
+      {sources.length > 0 && (
+        <p className="mind-src">
+          {sources.slice(0, 3).map((s) => (
+            // On the front page the scene goes there by itself: the router must not scroll as well.
+            <Link key={s.id} href={`/#${s.id}`} replace={location.pathname === "/"} scroll={location.pathname !== "/"} onClick={onSource}>
+              {s.short}
+            </Link>
+          ))}
         </p>
       )}
     </div>
@@ -94,16 +119,19 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
   const run = useRef(0);
   const buffer = useRef("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const endRef = useRef<HTMLDivElement>(null);
+  const talkRef = useRef<HTMLDivElement>(null);
+  const mood = useRef<Mood>({ mode: "idle", kick: 0 });
   const boxRef = useRef<HTMLElement>(null);
   // Handed out by the server on the first turn and sent back after, so the
   // log keeps one conversation together. Reset starts a new one.
   const session = useRef<string | null>(null);
 
   // With a mouse the box is ready to type in. On a phone that would throw the
-  // keyboard over the questions before they were read, so there it waits for a tap.
+  // keyboard over the sphere before it is there, so there it waits for a tap.
   useEffect(() => {
-    if (open && window.matchMedia("(pointer: fine)").matches) setTimeout(() => inputRef.current?.focus(), 420);
+    if (!open) return;
+    boxRef.current?.focus({ preventScroll: true });
+    if (window.matchMedia("(pointer: fine)").matches) setTimeout(() => inputRef.current?.focus(), 420);
   }, [open]);
 
   // iOS lays its keyboard over the page and slides everything up, the close
@@ -113,7 +141,8 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
     const el = boxRef.current;
     if (!open || !v || !el) return;
     const fit = () => {
-      const up = document.documentElement.clientHeight - v.height > 140;
+      const up = document.documentElement.clientHeight - v.height * v.scale > 140; // two fingers that enlarge it are no keyboard
+      el.toggleAttribute("data-tight", up);
       el.style.top = up ? `${v.offsetTop}px` : "";
       el.style.height = up ? `${v.height}px` : "";
       el.style.bottom = up ? "auto" : "";
@@ -124,12 +153,32 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
       v.removeEventListener("resize", fit);
       v.removeEventListener("scroll", fit);
       el.style.top = el.style.height = el.style.bottom = "";
+      el.removeAttribute("data-tight");
     };
   }, [open]);
 
-  useEffect(() => {
-    if (turns.length) endRef.current?.scrollIntoView({ block: "end" });
-  }, [turns]);
+  /** The newest words stay in sight, unless you have gone back up to read. */
+  const follow = useCallback((anyway = false) => {
+    const el = talkRef.current;
+    if (el && (anyway || el.scrollHeight - el.scrollTop - el.clientHeight < 160)) el.scrollTop = el.scrollHeight;
+  }, []);
+  useEffect(() => follow(true), [turns.length, follow]);
+  const onWord = useCallback(() => {
+    mood.current.mode = "speak";
+    mood.current.kick = Math.min(1, mood.current.kick + 0.34);
+    requestAnimationFrame(() => follow());
+  }, [follow]);
+  const onDone = useCallback(
+    (text: string) => {
+      mood.current.mode = "idle";
+      requestAnimationFrame(() => follow());
+      // Beside the chat the page is in sight: it turns to what was just talked about, unless a hand is on it.
+      const [first] = stopsOf(text);
+      const trip = (window as unknown as { __dot?: { suggest(i: number): void } }).__dot;
+      if (first && window.innerWidth >= 760) trip?.suggest(STORY.indexOf(first));
+    },
+    [follow],
+  );
 
   useEffect(() => () => cancelAnimationFrame(raf.current), []);
 
@@ -150,6 +199,7 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
     if (!q || busy) return;
     setDraft("");
     setBusy(true);
+    mood.current = { mode: "think", kick: 1 };
     const next: Turn[] = [...turns, { role: "user", content: q }];
     const mine = ++run.current;
     const say = (content: string) => {
@@ -219,107 +269,89 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
 
   const started = turns.length > 0;
 
-  // A thumb on the open drawer must never scroll the page behind it: only the
-  // messages pan, and they are always a pixel taller than their box so that
-  // iOS keeps the gesture there.
   return (
-    <aside ref={boxRef} className="drawer touch-none" data-open={open} aria-hidden={!open} inert={!open} aria-label="Ask about Skyler">
-      <div className="flex h-14 shrink-0 items-center gap-3 border-b border-[var(--line)] px-5">
-        <span className="label text-[var(--ink)]">Ask Skyler</span>
-        <span className="label ml-auto flex items-center gap-3 text-[var(--faint)]">
-          {started && (
-            <button
-              type="button"
-              onClick={() => {
-                run.current++;
-                stop();
-                setTurns([]);
-                session.current = null;
-              }}
-              className="py-3 transition-colors hover:text-[var(--ink)]"
-            >
-              Reset
-            </button>
+    <aside ref={boxRef} tabIndex={-1} className="drawer mind" data-open={open} data-talk={started} aria-hidden={!open} inert={!open} aria-label="Ask about Skyler">
+      <div className="mind-top">
+        {started ? (
+          <button
+            type="button"
+            onClick={() => {
+              run.current++;
+              stop();
+              setTurns([]);
+              session.current = null;
+              mood.current = { mode: "idle", kick: 1 };
+            }}
+          >
+            Start over
+          </button>
+        ) : (
+          <span />
+        )}
+        <button type="button" onClick={onClose} aria-label="Close">
+          <svg aria-hidden viewBox="0 0 14 14">
+            <path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+        </button>
+      </div>
+
+      <div className="mind-head">
+        <Orb mood={mood} on={open} />
+      </div>
+
+      {!started ? (
+        <div className="mind-hello">
+          <h2>Ask me about Skyler</h2>
+        </div>
+      ) : (
+        <div ref={talkRef} tabIndex={0} role="region" aria-label="The conversation" className="mind-talk">
+          {turns.map((t, i) =>
+            t.role === "user" ? (
+              <p key={i} className="mind-q">
+                {t.content}
+              </p>
+            ) : (
+              <Answer key={i} text={t.content} live={busy && i === turns.length - 1} busy={busy && i === turns.length - 1} old={i < turns.length - 1} onWord={onWord} onDone={onDone} onSource={reveal} />
+            ),
           )}
-          <button type="button" onClick={onClose} aria-label="Close" className="-mr-3 grid h-11 w-11 place-items-center text-[var(--ink)]">
-            <svg aria-hidden viewBox="0 0 14 14" className="h-3.5 w-3.5">
-              <path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </div>
+      )}
+      {/* Read out once, whole, instead of word by word. */}
+      <p className="mind-sr" aria-live="polite">
+        {!busy && turns.at(-1)?.role === "assistant" ? turns.at(-1)!.content : ""}
+      </p>
+
+      <form
+        className="mind-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          ask(draft);
+        }}
+      >
+        <textarea
+          ref={inputRef}
+          rows={1}
+          value={draft}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            mood.current.kick = Math.min(1, mood.current.kick + 0.45);
+          }}
+          onKeyDown={onKeyDown}
+          placeholder={started ? "Ask more" : "Ask anything"}
+          aria-label="Ask about Skyler"
+        />
+        {busy ? (
+          <button type="button" onClick={stop} aria-label="Stop">
+            <i aria-hidden />
+          </button>
+        ) : (
+          <button type="submit" disabled={!draft.trim()} aria-label="Ask">
+            <svg aria-hidden viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
             </svg>
           </button>
-        </span>
-      </div>
-
-      <div tabIndex={-1} className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-5 [scrollbar-width:none]">
-        {!started ? (
-          <div className="flex min-h-[calc(100%+1px)] flex-col justify-end pb-4">
-            <h2 className="display text-[1.75rem]">Hey, ask away.</h2>
-            <ul className="mt-5 space-y-2.5">
-              {SAMPLE_QUESTIONS.map((q) => (
-                <li key={q}>
-                  <button
-                    type="button"
-                    onClick={() => ask(q)}
-                    className="group flex w-full items-baseline gap-2 text-left text-[0.9375rem] text-[var(--dim)] transition-colors hover:text-[var(--ink)]"
-                  >
-                    <span aria-hidden className="text-[var(--faint)] transition-colors group-hover:text-[var(--accent)]">
-                      ↳
-                    </span>
-                    {q}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : (
-          <div className="min-h-[calc(100%+1px)] py-4">
-            {turns.map((t, i) =>
-              t.role === "user" ? (
-                <div key={i} className="flex justify-end py-2">
-                  <p className="max-w-[88%] rounded-[1rem] rounded-br-sm bg-[var(--said)] px-3.5 py-2 text-[0.9375rem] leading-snug">
-                    {t.content}
-                  </p>
-                </div>
-              ) : (
-                <Answer key={i} text={t.content} live={busy && i === turns.length - 1} onSource={reveal} />
-              ),
-            )}
-            <div ref={endRef} />
-          </div>
         )}
-      </div>
-
-      <div className="shrink-0 px-5 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            ask(draft);
-          }}
-          className="field flex items-end gap-2 py-2 pl-3.5 pr-2"
-        >
-          <textarea
-            ref={inputRef}
-            rows={1}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={onKeyDown}
-            placeholder="Ask about Skyler..."
-            aria-label="Ask about Skyler"
-            // 16px on a phone: anything smaller and iOS zooms the page to it.
-            className="min-w-0 flex-1 resize-none bg-transparent py-1 text-base leading-snug outline-none placeholder:text-[var(--faint)] md:text-[0.9375rem]"
-          />
-          {busy ? (
-            <button type="button" onClick={stop} aria-label="Stop" className="send">
-              <span aria-hidden className="block h-2 w-2 rounded-[1px] bg-current" />
-            </button>
-          ) : (
-            <button type="submit" disabled={!draft.trim()} aria-label="Ask" className="send">
-              <svg aria-hidden viewBox="0 0 16 16" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" />
-              </svg>
-            </button>
-          )}
-        </form>
-      </div>
+      </form>
     </aside>
   );
 }

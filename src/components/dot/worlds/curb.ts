@@ -1,7 +1,7 @@
 import { CREAM, ENG, flat, INK, line, MAT, ORANGE, type Kit, type Material, type Packed, type Shadow } from "../engrave";
 import { Geo, roundRect } from "../geo";
 import type { Gfx, Mesh, Prog } from "../gl";
-import { clamp, m4, mix, ss, TAU, v3, type M4, type V2, type V3 } from "../math";
+import { back, clamp, m4, mix, ss, TAU, v3, type M4, type V2, type V3 } from "../math";
 import { RIM, World, type Env, type Portal, type View } from "../world";
 import { wind } from "./wind";
 
@@ -127,7 +127,7 @@ function planOf(flank: number[], n: number): V2[] {
 }
 
 /** One car, its rear axle over the origin. Bones: body, rear axle, front left wheel, front right wheel. */
-function car(o: Geo, m: Make, b: number) {
+function* car(o: Geo, m: Make, b: number) {
   const x0 = -m.ro;
   const x1 = m.wb + m.fo;
   const xc = (x0 + x1) / 2;
@@ -149,6 +149,7 @@ function car(o: Geo, m: Make, b: number) {
   const skirt = m === SUV ? 4 : 3;
   o.loft(SIDE.slice(0, skirt).map((s) => level(s)), b, M.ink);
   o.loft([...SIDE.slice(skirt - 1).map((s) => level(s)), level([1, 0.72, 0.4], 0.02), level([1, 0.36, 1], 0.035), level([1, 0, hx], 0.035)], b, m.body);
+  yield;
   // What shows through the wheel arches.
   o.box(x1 - x0 - 0.3, 0.5, m.hw * 1.6, b, M.ink, { M: m4.T(xc, m.sill - 0.02, 0) });
 
@@ -183,6 +184,7 @@ function car(o: Geo, m: Make, b: number) {
   for (const x of m.doors.slice(0, -1)) patch((s, t) => onSide(x + mix(0.1, 0.28, s), mix(0.8, 0.85, t)), seam, 1, 1);
   for (const e of [1, -1]) patch((s, t) => onNose(e * mix(0.5, 0.985, s), mix(0.6, 0.88, t)), M.light, 6, 2);
   for (const v of [0.52, 0.66]) patch((s, t) => onNose(mix(-0.4, 0.4, s), v + 0.05 * t), M.light, 4, 1);
+  yield;
 
   // The cabin: how far back and forward it reaches, how high and how wide it is, at share v of its height.
   const cab = (v: number) => {
@@ -210,6 +212,7 @@ function car(o: Geo, m: Make, b: number) {
       return plan.map(([p, q]) => [(c.a + c.b) / 2 + ((c.b - c.a) / 2) * p * shrink, c.y + up, c.h * q * shrink]);
     };
     o.loft([ring(0), ring(0.35), ring(0.7), ring(0.93), ring(1, 0.965), ring(1, 0.88, 0.035), ring(1, 0.5, 0.06), ring(1, 0, 0.065)], b, m.top);
+    yield;
     const V = (t: number) => mix(0.13, 0.88, t);
     for (const side of [1, -1])
       for (const [g0, g1] of m.glass)
@@ -238,6 +241,7 @@ function car(o: Geo, m: Make, b: number) {
     }
   }
 
+  yield;
   // Wheels: the tyre, and a bright rim with five holes where we can see it.
   const wheel = (z: number, part: number, face: boolean) => {
     const w = 0.12;
@@ -256,6 +260,7 @@ function car(o: Geo, m: Make, b: number) {
   const track = m.hw - 0.13;
   wheel(-track, b + 1, false);
   wheel(track, b + 1, true);
+  yield;
   wheel(0, b + 2, false);
   wheel(0, b + 3, true);
 }
@@ -361,11 +366,13 @@ function play(D: Float32Array, t: number): State {
  */
 const VISIT = { from: -6, stop: 4.2, back: 4.45, in: 8.05, creep: 8.5, home: 9.3, stir: 11, out: 11.8 };
 /** A visitor: down the lane, past the space, back into it, a rest, and out again. */
-function visit(m: Make) {
+function* visit(m: Make) {
   const T = VISIT;
   const k = Math.tan(0.66) / m.wb;
   const into = pullOut(k, k);
+  yield;
   const out = pullOut(k, k * 0.5);
+  yield;
   const S = (into.length - 1) / 100;
   // Backed right up, and in the middle of the space.
   const x0 = -GAP / 2 + 0.28 + m.ro;
@@ -491,7 +498,8 @@ const SKYLINE: Tower[] = [
 // ---- The signal.
 
 /** A New York signal head at the end of its mast arm, facing +z, the mouth of its lowest lamp round the origin. */
-function signalHead(o: Geo): Geo {
+function* signalHead(g: Gfx) {
+  const o = new Geo();
   const R = LAMP;
   const depth = 1.7 * R;
   const face = -0.85 * R;
@@ -501,6 +509,7 @@ function signalHead(o: Geo): Geo {
   o.sheet([-0.5 * R, y + a * 0.05, z + a * 1.01], [l, 0, 0], [0, a * 0.28, -a * 0.05], 0, M.light);
   o.box(0.9 * R, 0.62 * R, 0.8 * R, 0, M.ink, { r: 0.12 * R, bevel: 0.05 * R, M: m4.T(0, y - 0.55 * R, z) });
   for (let i = 0; i < 3; i++) {
+    yield;
     const y = i * 3.02 * R;
     o.prism(roundRect(2.95 * R, 2.95 * R, 0.42 * R, 6), 0, depth, 0, M.deep, { bevel: 0.13 * R, M: m4.mul(m4.T(0, y, face - depth), m4.X(Math.PI / 2)) });
     const T = m4.T(0, y, face);
@@ -521,7 +530,7 @@ function signalHead(o: Geo): Geo {
     o.loft([ring(1.25, lip), ring(1.16, lip)], 0, M.light);
     o.loft([ring(1.16, lip), ring(1.16, () => 0.02)], 0, M.deep);
   }
-  return o;
+  return o.mesh(g);
 }
 
 /** The line's section: a flat bar. The first half of its points is one ink, the second half the other. */
@@ -539,10 +548,9 @@ const EDGES = [1, 8];
  * signal, which is the way on.
  */
 export class Curb extends World {
-  readonly id = "lastcurb";
   private cars!: Mesh;
-  private street: Mesh;
-  private signal: Mesh;
+  private street!: Mesh;
+  private signal!: Mesh;
   private town: Mesh;
   private townP: Prog;
   /** The line, but for the piece along the free space, which can turn over. */
@@ -584,29 +592,15 @@ export class Curb extends World {
     const g2 = GAP / 2;
     // Dark and pale take turns along the row, so every car stands out from the next; both visitors are dark.
     this.fleet = [
-      { m: SEDAN, x: 0, drive: visit(SEDAN) },
-      { m: SUV, x: 0, drive: visit(SUV) },
-      { ...behind(TAXI, -g2 - QUEUE), drive: wait(TAXI) },
+      { m: SEDAN, x: 0 },
+      { m: SUV, x: 0 },
+      behind(TAXI, -g2 - QUEUE),
       { m: ROADSTER, x: g2 + ROADSTER.ro },
       behind({ ...SEDAN, body: M.pale, top: M.roof }, -g2),
       behind(HATCH, -g2 - 5.4),
       behind(VAN, -g2 - 10.2),
       behind(SUV, -g2 - 16.2),
     ];
-    const s = new Geo();
-    // The ground, up to the kerb: in front of that nothing throws a shadow, and it is not seen without one.
-    s.sheet([-34, 0, 11 / 7], [52, 0, 0], [0, 0, -6.5 - 11 / 7], 0, M.ground, [1, 1.4]);
-    for (let x = -32.5; x < 5; x += 4.6) s.sheet([x, 0.01, -5.75], [2.3, 0, 0], [0, 0, -0.26], 0, M.ink);
-    for (const z of ZEBRA) s.sheet([CORNER, 0.01, z], [2.9, 0, 0], [0, 0, -STRIPE], 1, M.ink);
-    // The two arms, each a stem across the lane and a hook at its end that turns toward the other.
-    [1, -1].forEach((e, i) => {
-      const { z, turn, along, across } = BAY;
-      s.sheet([-along / 2, 0.02, 0], [along, 0, 0], [0, 0, -z], 2 + 2 * i, M.mark, [1, 1.4]);
-      s.sheet([e > 0 ? along / 2 - turn : -along / 2, 0.02, across], [turn, 0, 0], [0, 0, -across], 3 + 2 * i, M.mark, [1, 1.4]);
-    });
-    this.street = s.mesh(g);
-    this.signal = signalHead(new Geo()).mesh(g);
-
     const t = new Town();
     SKYLINE.forEach((w, i) => {
       w.make(t, i);
@@ -642,7 +636,31 @@ void main(){
     );
   }
 
-  layout(env: Env) {
+  /** The road, its markings and the two arms. */
+  private paint() {
+    const s = new Geo();
+    // The ground, up to the kerb: in front of that nothing throws a shadow, and it is not seen without one.
+    s.sheet([-34, 0, 11 / 7], [52, 0, 0], [0, 0, -6.5 - 11 / 7], 0, M.ground, [1, 1.4]);
+    for (let x = -32.5; x < 5; x += 4.6) s.sheet([x, 0.01, -5.75], [2.3, 0, 0], [0, 0, -0.26], 0, M.ink);
+    for (const z of ZEBRA) s.sheet([CORNER, 0.01, z], [2.9, 0, 0], [0, 0, -STRIPE], 1, M.ink);
+    // The two arms, each a stem across the lane and a hook at its end that turns toward the other.
+    [1, -1].forEach((e, i) => {
+      const { z, turn, along, across } = BAY;
+      s.sheet([-along / 2, 0.02, 0], [along, 0, 0], [0, 0, -z], 2 + 2 * i, M.mark, [1, 1.4]);
+      s.sheet([e > 0 ? along / 2 - turn : -along / 2, 0.02, across], [turn, 0, 0], [0, 0, -across], 3 + 2 * i, M.mark, [1, 1.4]);
+    });
+    return s.mesh(this.g);
+  }
+
+  *layout(env: Env) {
+    for (const [i, c] of this.fleet.slice(0, CAB + 1).entries()) {
+      c.drive ??= i < CAB ? yield* visit(c.m) : wait(c.m);
+      yield;
+    }
+    this.street ??= this.paint();
+    this.signal ??= yield* signalHead(this.g);
+    yield* this.model(env.phone ? 6 : 8);
+    yield;
     const { W, H, phone, free, ask } = env;
     const top = phone ? 52 : 64;
     const h = free.y1 - top;
@@ -701,8 +719,16 @@ void main(){
         const T = raise((right - 8) / wide, n, least);
         if (T.length >= n) this.towers = T;
       }
+    // For the bar: the house with the spire, or the first if there is no room for that one, down to the cars, and clear of the signal.
+    const house = this.towers[2] ?? this.towers[0];
+    if (house) {
+      const [x, y] = this.shot(house.at);
+      const [c0, c1] = [this.shot([-20, 0.5, -2]), this.shot([4, 0.5, -2])];
+      const tip = y - 15 * house.size * px;
+      const R = Math.min(0.53 * (mix(c0[1], c1[1], (x - c0[0]) / (c1[0] - c0[0])) - tip), right / 2);
+      this.detail = [this.seen(Math.min(x, lamp[0] - 1.6 * r - R), tip + 0.95 * R), R / px];
+    }
     this.townCount = this.townEnds[this.towers.length - 1] ?? 0;
-    this.model(phone ? 6 : 8);
     // A parked car the edge of the screen would cut in half stands back until it is out of sight, with all behind it, and so does the cab where it waits.
     let row = 0;
     this.slack = this.fleet.map(({ m, x }, i) => {
@@ -713,19 +739,25 @@ void main(){
       if (i > CAB) row = d;
       return d;
     });
-    this.pave(lamp, r, k);
+    yield;
+    yield* this.pave(lamp, r, k);
   }
 
   /** Show the first n cars, modelling them if that has not been done: a phone has no room for the last two, and need not wait for them. */
-  private model(n: number) {
+  private *model(n: number) {
     if (this.carEnds.length < n) {
       const o = new Geo();
-      this.carEnds = this.fleet.slice(0, n).map(({ m }, i) => {
-        car(o, m, i * 4);
-        return o.i.length;
-      });
+      const ends: number[] = [];
+      for (const [i, { m }] of this.fleet.slice(0, n).entries()) {
+        const first = o.i.length;
+        yield* car(o, m, i * 4);
+        wind(o, first);
+        ends.push(o.i.length);
+        yield;
+      }
       this.g.free(this.cars);
-      this.cars = wind(o).mesh(this.g);
+      this.cars = o.mesh(this.g);
+      this.carEnds = ends;
     }
     this.carCount = this.carEnds[n - 1];
     this.carBones = new Float32Array(16 * 4 * n);
@@ -755,7 +787,7 @@ void main(){
   }
 
   /** The line: over our shoulder, down to the street, along the kerb, and up in a spiral into the green lamp. */
-  private pave(lamp: V2, r: number, kl: number) {
+  private *pave(lamp: V2, r: number, kl: number) {
     const px = this.f / this.dt;
     const P: V3[] = [];
     const U: V3[] = [];
@@ -795,6 +827,8 @@ void main(){
     const a = P.length;
     for (let i = 0; i <= 120; i++) add([mix(-g, g, i / 120), y, kw], up, kw, kt);
     const b = P.length - 1;
+
+    yield;
 
     // On to where it leaves the ground. From there it is drawn on the screen, with a depth: a spiral about the
     // lamp that starts in the direction of the kerb, closes in, and becomes the lamp's ring.
@@ -841,6 +875,7 @@ void main(){
       const depth = Math.exp(mix(Math.log(e[2]), Math.log(kl), ss(0, 0.9, q)) + sink * (shut - ph0) * q * (1 - q) ** 2);
       put(ph, ro, half, depth * (1 - front(ph) * ss(0.6, 0.9, q)), rise(q), mix(0.22, 0.07, ss(0.5, 1, q)));
     }
+    yield;
     // It ends by turning in, a quarter of an ellipse, and over the lip of the lamp: straight in is how the next world's line begins.
     for (let i = 1; i <= 24; i++) {
       const th = ((i / 24) * Math.PI) / 2;
@@ -852,11 +887,15 @@ void main(){
     const S = [0];
     for (let i = 1; i < P.length; i++) S.push(S[i - 1] + v3.len(v3.sub(P[i], P[i - 1])));
     this.way = { P, U, W, T, S, land, a, b, lap };
+    yield;
     const o = new Geo();
     this.skin(o, 0, land, Math.PI, M.air);
     this.skin(o, land, a, Math.PI);
+    yield;
     this.skin(o, b, round, 0);
+    yield;
     this.skin(o, round, P.length - 1, 0, M.ring);
+    yield;
     this.g.free(this.kerb);
     this.kerb = o.mesh(this.g);
     const t = new Geo();
@@ -1038,6 +1077,7 @@ void main(){
     gl.disable(gl.CULL_FACE);
 
     k.solid(this.street, { ...o, bones: this.streetBones });
+    if (!this.townCount) return; // a very low window has no room for a single tower
     g.use(this.townP, {
       uB: this.townBones,
       uG: ([] as number[]).concat(...this.towers.map((w) => [w.foot, w.at[1] - w.foot])),
@@ -1047,5 +1087,3 @@ void main(){
   }
 }
 
-/** The same view with everything a little farther away in depth, but not on the screen. */
-const back = (vp: M4, d: number): M4 => vp.map((x, i) => (i % 4 === 2 ? x + d * vp[i + 1] : x));

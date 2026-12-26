@@ -1,10 +1,8 @@
 import type { Gfx, Mesh, Prog } from "./gl";
+import { CREAM, INK, ORANGE } from "./inks";
 import { m4, TAU, v3, type M4, type RGB, type V3 } from "./math";
 
-/** Three inks. Every world is printed with these and nothing else. */
-export const INK: RGB = [0.062, 0.055, 0.051];
-export const CREAM: RGB = [0.957, 0.937, 0.902];
-export const ORANGE: RGB = [0.91, 0.329, 0.169];
+export { CREAM, INK, ORANGE };
 
 /**
  * The engraving: one function shades everything on the site.
@@ -37,8 +35,8 @@ export const SHADOW = `
 uniform highp sampler2D uSh;uniform float uTx;
 float shadow(vec4 s,float k){
  vec3 q=s.xyz/s.w*.5+.5;q.z-=.0012+.0022*(1.-k);if(any(greaterThan(abs(q.xy-.5),vec2(.5)))||q.z>1.)return 1.;
- vec2 p=q.xy/uTx,i=floor(p),f=p-i;ivec2 c=clamp(ivec2(i),ivec2(1),ivec2(1./uTx)-2);vec3 wx=vec3(1.-f.x,1.,f.x),wy=vec3(1.-f.y,1.,f.y);float r=0.;
- for(int y=0;y<3;y++)for(int x=0;x<3;x++)r+=wx[x]*wy[y]*step(q.z,texelFetch(uSh,c+ivec2(x-1,y-1),0).r);
+ vec2 p=q.xy/uTx,i=floor(p),f=p-i;ivec2 c=clamp(ivec2(i),ivec2(1),ivec2(1./uTx)-2);vec3 w=vec3(1.-f.x,1.,f.x);float r=0.;
+ for(int y=-1;y<2;y++)r+=(y<0?1.-f.y:y>0?f.y:1.)*dot(w,step(q.z,vec3(texelFetch(uSh,c+ivec2(-1,y),0).r,texelFetch(uSh,c+ivec2(0,y),0).r,texelFetch(uSh,c+ivec2(1,y),0).r)));
  return r*.25;}
 `;
 
@@ -96,6 +94,10 @@ export const MAX_MATS = 12;
 /** A shadow map and the light it was drawn with. */
 export type Shadow = { tex: WebGLTexture; fb: WebGLFramebuffer; size: number; L: M4 };
 const NOWHERE = m4.T(9, 9, 0);
+/** A ring so wide that it is everywhere. */
+const ALL = [0, 9];
+/** Light from the upper left. */
+const KEY = v3.norm([-0.45, 0.75, 0.5]);
 
 export type SolidOpts = {
   /** Scene to clip space. */
@@ -122,11 +124,11 @@ export type SolidOpts = {
 export type Packed = Record<"uA" | "uQ" | "uD" | "uC" | "uU" | "uV", Float32Array>;
 
 export class Kit {
-  private solidP: Prog;
-  private depthP: Prog;
-  private haloP: Prog;
-  private fillP: Prog;
-  private discP: Prog;
+  /** A program costs a phone at least 12 ms however short it is, so there are few: rings and discs, shapes in one ink, engraved ones, and the loop. */
+  readonly ringP: Prog;
+  readonly flatP: Prog;
+  readonly solidP: Prog;
+  readonly loopP: Prog;
   private round: Mesh;
   private slots: Shadow[] = [];
   readonly ids: number[];
@@ -157,21 +159,31 @@ void main(){
  o=vec4(mix(uD[vM],c,eng(vH.x+(Q.w>.5?uFlow:0.),g,t,uP*Q.y)),1.);
 }`,
     );
-    this.haloP = g.program(
+    this.flatP = g.program(
       `
 layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=2) in vec4 aH;
 uniform mat4 uB[${MAX_BONES}],uVP;uniform vec3 uEye;uniform float uPx,uW;
-void main(){mat4 b=uB[int(aH.z+.5)];vec4 p=b*vec4(aP,1.),q=uVP*p;p.xyz+=normalize(mat3(b)*aN)*uW*distance(uEye,p.xyz)/uPx;gl_Position=uVP*p;gl_Position.z=q.z/q.w*gl_Position.w;}`, // grown on screen, but as deep as the shape itself
+void main(){mat4 b=uB[int(aH.z+.5)];vec4 p=b*vec4(aP,1.);gl_Position=uVP*p;
+ if(uW!=0.){float z=gl_Position.z/gl_Position.w;p.xyz+=normalize(mat3(b)*aN)*uW*distance(uEye,p.xyz)/uPx;gl_Position=uVP*p;gl_Position.z=z*gl_Position.w;}}`, // grown on screen, but as deep as the shape itself
       `uniform vec3 uCol;out vec4 o;void main(){o=vec4(uCol,1.);}`,
     );
-    this.depthP = g.program(
-      `
-layout(location=0) in vec3 aP;layout(location=2) in vec4 aH;uniform mat4 uB[${MAX_BONES}],uL;
-void main(){gl_Position=uL*uB[int(aH.z+.5)]*vec4(aP,1.);}`,
-      `out vec4 o;void main(){o=vec4(1.);}`,
+    // uR.y wide on either side of uR.x: with enough of that it is a disc, or fills any box.
+    this.ringP = g.program(
+      `layout(location=0) in vec2 aP;uniform mat4 uM;out vec2 vP;void main(){vP=aP;gl_Position=uM*vec4(aP,0.,1.);}`,
+      `in vec2 vP;uniform vec3 uCol;uniform vec2 uR;out vec4 o;void main(){float r=length(vP);o=vec4(uCol,clamp(.5-(abs(r-uR.x)-uR.y)/fwidth(r),0.,1.));}`,
     );
-    this.fillP = g.program(`layout(location=0) in vec2 aP;uniform vec4 uBox;uniform float uZ;void main(){gl_Position=vec4(mix(uBox.xy,uBox.zw,aP*.5+.5),uZ,1.);}`, `uniform vec3 uCol;out vec4 o;void main(){o=vec4(uCol,1.);}`);
-    this.discP = g.program(`layout(location=0) in vec2 aP;uniform mat4 uM;void main(){gl_Position=uM*vec4(aP,0.,1.);}`, `out vec4 o;void main(){o=vec4(0.);}`);
+    this.loopP = g.program(
+      `layout(location=0) in vec2 aP;uniform mat4 uM;out vec2 vP;void main(){vP=aP*1.06;gl_Position=uM*vec4(vP,0.,1.);}`,
+      ENG +
+        `
+in vec2 vP;uniform vec3 uKey,uD,uC;uniform vec2 uT;uniform float uR,uW,uP,uFlow;out vec4 o;
+void main(){
+ float r=length(vP),w=fwidth(r),x=(r-uR)/uW*2.+1.,a=clamp((1.-abs(x))*uW*.5/w+.5,0.,1.);if(a<=0.)discard;
+ vec2 n=vP/r;float k=dot(vec3(n*x*.75,sqrt(1.-.5625*min(x*x,1.))),uKey);
+ float c=128./6.2831853,h=atan(vP.y,vP.x)*c+uFlow; // so many lines that they meet where the circle closes
+ o=vec4(mix(uD,uC,eng(h,c*w/r,mix(uT.x,uT.y,smoothstep(0.,.75,k)),uP)),a);
+}`,
+    );
     // Cut as a shape, not by throwing pixels away: only then is its edge smoothed.
     const n = 180;
     const rim = Array.from({ length: n }, (_, i) => [Math.cos((i / n) * TAU), Math.sin((i / n) * TAU)]).flat();
@@ -227,7 +239,7 @@ void main(){gl_Position=uL*uB[int(aH.z+.5)]*vec4(aP,1.);}`,
   halo(m: Mesh, o: SolidOpts, width: number, col: RGB, bias = 1) {
     const { g } = this;
     const { gl } = g;
-    g.use(this.haloP, { uB: o.bones as number[], uVP: o.vp, uEye: o.eye, uPx: o.px, uW: width, uCol: col });
+    g.use(this.flatP, { uB: o.bones as number[], uVP: o.vp, uEye: o.eye, uPx: o.px, uW: width, uCol: col });
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset((width + 1) * bias, 8 * bias);
     g.draw(m, o.first, o.count);
@@ -242,7 +254,8 @@ void main(){gl_Position=uL*uB[int(aH.z+.5)]*vec4(aP,1.);}`,
     const tex = gl.createTexture()!;
     const fb = gl.createFramebuffer()!;
     gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, size, size, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+    // 16 bits are plenty for it, and with 24 a phone of 2019 stands still for 100 ms before it can be drawn into.
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT16, size, size, 0, gl.DEPTH_COMPONENT, gl.UNSIGNED_SHORT, null);
     for (const [k, v] of [
       [gl.TEXTURE_MIN_FILTER, gl.NEAREST],
       [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
@@ -280,20 +293,32 @@ void main(){gl_Position=uL*uB[int(aH.z+.5)]*vec4(aP,1.);}`,
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1.5, 2);
     for (const c of casters) {
-      g.use(this.depthP, { uB: c.bones as number[], uL: s.L });
+      g.use(this.flatP, { uB: c.bones as number[], uVP: s.L, uW: 0 });
       g.draw(c.m, c.first, c.count);
     }
     gl.disable(gl.POLYGON_OFFSET_FILL);
   }
 
   /** Lay one flat colour over a box in clip space, at depth z. */
-  fill(box: number[], z: number, col: RGB) {
-    this.g.use(this.fillP, { uBox: box, uZ: z, uCol: col });
+  fill([x0, y0, x1, y1]: number[], z: number, col: RGB) {
+    this.g.use(this.ringP, { uM: [(x1 - x0) / 2, 0, 0, 0, 0, (y1 - y0) / 2, 0, 0, 0, 0, 0, 0, (x0 + x1) / 2, (y0 + y1) / 2, z, 1], uCol: col, uR: ALL });
     this.g.draw(this.g.quad);
   }
-  /** A round hole, for the stencil. */
-  disc(m: M4) {
-    this.g.use(this.discP, { uM: m });
+  /** A round hole: for the stencil, or filled with one flat colour. */
+  disc(m: M4, col: RGB = INK) {
+    this.g.use(this.ringP, { uM: m, uCol: col, uR: ALL });
     this.g.draw(this.round);
+  }
+  /** A ring on the plane that m takes a unit disc to, `w` wide on either side of radius r. Give it blending. */
+  ring(m: M4, r: number, w: number, col: RGB) {
+    this.g.use(this.ringP, { uM: m, uCol: col, uR: [r, w] });
+    this.g.draw(this.g.quad);
+  }
+  /** The line, tied into a loop: lies just inside a circle of radius r, `width` wide, on the plane that m takes a unit disc to. Give it blending. */
+  loop(m: M4, r: number, width: number, ink: RGB, flow: number) {
+    const { g } = this;
+    const l = line(ink);
+    g.use(this.loopP, { uM: m, uR: r, uW: Math.max(width, 1e-4), uP: g.pitch(3.4) * l.pitch, uFlow: flow, uKey: KEY, uD: l.dark, uC: l.light, uT: [l.lo, l.hi] });
+    g.draw(g.quad);
   }
 }

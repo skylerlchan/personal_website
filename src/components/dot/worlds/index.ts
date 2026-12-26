@@ -1,31 +1,27 @@
 import type { Stop } from "../journey";
 import type { Factory } from "../world";
 import { PLAN } from "../plan";
-import { Airship } from "./airship";
-import { Carry } from "./carry";
-import { Curb } from "./curb";
-import { Dog } from "./dog";
-import { Earth } from "./earth";
-import { Editor } from "./editor";
-import { Filings } from "./filings";
+import type { Id } from "@/content/story";
 import { Hello } from "./hello";
-import { Page } from "./page";
-import { Piano } from "./piano";
-import { Squash } from "./squash";
 
-const MAKE: Record<string, Factory> = {
-  intro: Hello,
-  exahuman: Dog,
-  lastcurb: Curb,
-  multiplier: Filings,
-  carry: Carry,
-  hmei: Earth,
-  hoverloon: Airship,
-  betaflow: Editor,
-  piano: Piano,
-  squash: Squash,
-  contact: Page,
+/**
+ * The picture at every stop. Each is a file of its own that is fetched when
+ * its turn comes, so the first screen loads as fast with fifty of them as with
+ * five. Only the greeting is there from the start.
+ */
+const WORLDS: Record<Exclude<Id, "intro">, () => Promise<Factory>> = {
+  multiplier: () => import("./filings").then((m) => m.Filings),
+  hmei: () => import("./earth").then((m) => m.Earth),
+  exahuman: () => import("./hands").then((m) => m.Hands),
+  hoverloon: () => import("./airship").then((m) => m.Airship),
+  carry: () => import("./carry").then((m) => m.Carry),
+  lastcurb: () => import("./curb").then((m) => m.Curb),
+  betaflow: () => import("./editor").then((m) => m.Editor),
+  piano: () => import("./piano").then((m) => m.Piano),
+  bristol: () => import("./bristol").then((m) => m.Bristol),
+  squash: () => import("./squash").then((m) => m.Squash),
+  contact: () => import("./page").then((m) => m.Page),
 };
 
 /** Everything the page falls through, in order. */
-export const ROUTE: Stop[] = PLAN.map((p) => ({ ...p, make: MAKE[p.id] }));
+export const ROUTE: Stop[] = PLAN.map(({ id, ...leg }) => (id === "intro" ? { id, ...leg, make: Hello } : { id, ...leg, load: WORLDS[id] }));

@@ -1,0 +1,46 @@
+/* The ask log. The only page made of utility classes: they are made from this folder alone. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source("./");
+
+.display {
+  font-family: var(--font-sans);
+  font-weight: 500;
+  letter-spacing: -0.045em;
+  line-height: 0.98;
+}
+/* Labels are plain sans, small, sentence case. The spaced uppercase mono
+   that used to live here read as template chrome. */
+.label {
+  font-size: 0.8125rem;
+  letter-spacing: -0.005em;
+}
+
+.field {
+  border: 1px solid var(--line);
+  background: var(--field);
+  border-radius: 1rem;
+  transition: border-color 0.18s, box-shadow 0.18s;
+}
+.field:focus-within {
+  border-color: #c7cfd8;
+  box-shadow: 0 8px 26px -18px rgba(28, 36, 48, 0.4);
+}
+.field textarea {
+  field-sizing: content;
+  max-height: 30svh;
+}
+.field textarea:focus-visible,
+.field input:focus-visible { outline: none; }
+
+.send {
+  display: grid;
+  place-items: center;
+  height: 1.875rem;
+  width: 1.875rem;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--field);
+  transition: opacity 0.15s;
+}
+.send:disabled { opacity: 0.25; }

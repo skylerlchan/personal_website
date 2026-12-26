@@ -164,9 +164,8 @@ function sweep(g: Geo, prof: V2[], rails: Rail[], part: number, mats: number | n
   }
 }
 
-/** A flat face from an outline, its lines running where `dir` is constant. */
-function face(g: Geo, c: V2[], at: (p: V2) => V3, n: V3, part: number, mat: number, dir: V2) {
-  const { pts, tri } = triangulate([c]);
+/** A flat face from an outline cut into triangles, its lines running where `dir` is constant. */
+function face(g: Geo, { pts, tri }: ReturnType<typeof triangulate>, at: (p: V2) => V3, n: V3, part: number, mat: number, dir: V2) {
   for (const k of tri) g.i.push(g.n + k);
   for (const p of pts) g.v.push(...at(p), ...n, p[0] * dir[0] + p[1] * dir[1], 0, part, mat);
   g.n += pts.length;
@@ -181,11 +180,12 @@ function bar(g: Geo, prof: V2[], x0: number, x1: number, part: number, mats: num
     part,
     mats,
   );
+  const end = triangulate([prof]);
   for (const [x, s] of [
     [x0, -1],
     [x1, 1],
   ])
-    face(g, prof, (p) => [x, p[1], p[0]], [s, 0, 0], part, cap, [0, 1]);
+    face(g, end, (p) => [x, p[1], p[0]], [s, 0, 0], part, cap, [0, 1]);
 }
 
 /** A square post with rounded corners: [y, half width] from the top down; a third number marks a hard edge. */
@@ -278,6 +278,11 @@ const around = (o: V2[]): Rail[] =>
     return { o: [p[0], 0, p[1]], a: [m[0], 0, m[1]], b: [0, 1, 0] };
   });
 
+/** The far ends of the strings follow the bentside, a hand's breadth inside it. */
+const BRIDGE = spline(
+  BENT.map((p): V2 => [p[0] - 0.15, p[1] - 0.02]),
+  6,
+);
 /** Where string i begins at the front and ends at the far bridge, as x and z. The lowest 26 cross over the others. */
 function string(i: number): [V2, V2] {
   if (i < 26) {
@@ -287,12 +292,8 @@ function string(i: number): [V2, V2] {
       [mix(-0.34, 0.06, u), mix(-2.24, -1.82, u)],
     ];
   }
-  // The far ends follow the bentside, a hand's breadth inside it.
+  const E = BRIDGE;
   const u = (87 - i) / 61;
-  const E = spline(
-    BENT.map((p): V2 => [p[0] - 0.15, p[1] - 0.02]),
-    6,
-  );
   const s = mix(0.02, 0.93, u ** 0.92) * (E.length - 1);
   const k = Math.min(E.length - 2, Math.floor(s));
   return [
@@ -302,13 +303,16 @@ function string(i: number): [V2, V2] {
 }
 
 /** Everything that stands still or moves with a bone. The first `solid` indices only need the side that faces us. */
-function body(g: Gfx): Mesh & { solid: number } {
+function* body(g: Gfx) {
   const o = new Geo();
   const sideways = m4.Y(Math.PI / 2);
 
   // The case: outer wall, a lit line along its edge, inner wall, sounding board.
   sweep(o, [[0, LOW], [0, RIM_Y - 0.006], [-0.006, RIM_Y], [-TRIM, RIM_Y], [-WALL, RIM_Y], [-WALL, LOW]], shell(), B.body, [M.lacquer, M.edge, M.edge, M.lacquer, M.ink], false);
-  face(o, plan(0.42, -WALL + 0.004), (p) => [p[0], 0.845, p[1]], [0, 1, 0], B.body, M.ink, [1, 0]);
+  yield;
+  face(o, triangulate([plan(0.42, -WALL + 0.004)]), (p) => [p[0], 0.845, p[1]], [0, 1, 0], B.body, M.ink, [1, 0]);
+
+  yield;
 
   // The iron frame: a flange that follows the case, pierced by round holes, and struts between the choirs of strings.
   const flange = o.v.length;
@@ -326,6 +330,7 @@ function body(g: Gfx): Mesh & { solid: number } {
     const [x, z] = [side[i][0] - (t[1] / l) * 0.132, -side[i][1] - (t[0] / l) * 0.132];
     o.lathe([[0.8895, 0.026], [0.8895, 0]], m4.all(m4.T(x, 0, z), m4.X(-Math.PI / 2)), B.body, M.ink, 20);
   }
+  yield;
   for (const i of [28, 42, 56, 70]) {
     const [a, b] = string(i);
     const d = v3.norm([b[0] - a[0], 0, b[1] - a[1]]);
@@ -335,7 +340,9 @@ function body(g: Gfx): Mesh & { solid: number } {
 
   // A dark bed under the bass strings, so that where they cross the others one fan lies clearly over the other.
   const [b0, b1] = [string(0), string(25)];
-  face(o, [b0[0], b0[1], b1[1], b1[0]].map((p, i): V2 => [p[0] + (i < 2 ? -0.012 : 0.012), p[1]]), (p) => [p[0], 0.916, p[1]], [0, 1, 0], B.body, M.ink, [1, 0]);
+  face(o, triangulate([[b0[0], b0[1], b1[1], b1[0]].map((p, i): V2 => [p[0] + (i < 2 ? -0.012 : 0.012), p[1]])]), (p) => [p[0], 0.916, p[1]], [0, 1, 0], B.body, M.ink, [1, 0]);
+
+  yield;
 
   // Key bed, slip, blocks and arms. What lies between the arms reaches into them: light would fall through a gap.
   const END = HALF - WALL + 0.002;
@@ -347,6 +354,8 @@ function body(g: Gfx): Mesh & { solid: number } {
     // The arm's blunt end, with the lit line running down it.
     for (const [a, b, mat] of [[HALF - WALL, HALF - TRIM, M.lacquer], [HALF - TRIM, HALF, M.edge]]) o.sheet([s > 0 ? a : -b, LOW - 0.045, ARM[0][0]], [b - a, 0, 0], [0, ARM[0][1] - LOW + 0.045, 0], B.body, mat);
   }
+
+  yield;
 
   // Fallboard, dark right above the keys and rolled over at the top into the shelf the music stands on; music desk; its ledge.
   const board: V2[] = [[-0.44, 0.9], [-0.3, 0.7], [-0.166, 0.7], [-0.173, 0.775], [-0.21, 0.955], [-0.217, 0.976], [-0.228, 0.988], [-0.246, 0.996], [-0.44, 0.996]];
@@ -365,20 +374,26 @@ function body(g: Gfx): Mesh & { solid: number } {
   o.extrude([desk, inner], 0.001, B.body, M.edge, { M: m4.mul(lean, m4.T(0, 0, 0.0015)) });
   bar(o, [[-0.36, 0.996], [-0.285, 0.996], [-0.285, 1.02], [-0.293, 1.026], [-0.36, 1.026]], -0.38, 0.38, B.body, [M.lacquer, M.lacquer, M.edge, M.lacquer, M.lacquer]);
 
+  yield;
+
   // The lid, with its front leaf folded back on top.
   const [y0, y1] = [RIM_Y + 0.01, RIM_Y + 0.036];
   sweep(o, [[-0.006, y0], [0, y0 + 0.005], [0, y1 - 0.005], [-0.006, y1]], around(plan(0.44, 0.014)), B.lid, M.edge, false);
-  for (const [y, s] of [[y0, -1], [y1, 1]]) face(o, plan(0.44, 0.008), (p) => [p[0], y, p[1]], [0, s, 0], B.lid, M.lid, [1, 0]);
+  const top = triangulate([plan(0.44, 0.008)]);
+  for (const [y, s] of [[y0, -1], [y1, 1]]) face(o, top, (p) => [p[0], y, p[1]], [0, s, 0], B.lid, M.lid, [1, 0]);
   bar(o, [[-0.7, y1 + 0.002], [-0.436, y1 + 0.002], [-0.43, y1 + 0.008], [-0.43, y1 + 0.022], [-0.436, y1 + 0.028], [-0.7, y1 + 0.028]], -HALF - 0.014, HALF + 0.014, B.lid, [M.lacquer, M.edge, M.edge, M.edge, M.lacquer, M.edge], M.edge);
   // Its stick, one unit long from the origin up, with one lit side.
   const upright = (y: number): Rail => ({ o: [0, y, 0], a: [1, 0, 0], b: [0, 0, 1] });
   sweep(o, [[-0.014, -0.012], [0.014, -0.012], [0.014, 0.012], [-0.004, 0.012], [-0.014, 0.004]], [upright(0), upright(1)], B.stick, [M.ink, M.ink, M.ink, M.edge, M.edge]);
+
+  yield;
 
   // Legs.
   const legs: V2[] = [[-0.6, -0.2], [0.6, -0.2], [-0.4, -2.0]];
   for (const [x, z] of legs) {
     post(o, x, z, [[0.66, 0], [0.66, 0.088, 1], [0.49, 0.088, 1], [0.478, 0.08, 1], [0.462, 0.066, 1], [0.36, 0.057], [FLOOR + 0.15, 0.05, 1], [FLOOR + 0.142, 0.058, 1], [FLOOR + 0.122, 0.058, 1], [FLOOR + 0.114, 0.05, 1], [FLOOR + 0.1, 0.03], [FLOOR + 0.05, 0.026]], B.body, M.ink);
   }
+  yield;
   // Pedal lyre. The right pedal is played.
   for (const s of [-1, 1]) {
     post(o, s * 0.075, -0.2, [[0.62, 0.026], [0.45, 0.02], [FLOOR + 0.18, 0.024]], B.body, M.ink, 3, 16);
@@ -395,11 +410,14 @@ function body(g: Gfx): Mesh & { solid: number } {
   // Brass casters. We see into their hubs, so they are the one part that is drawn from both sides.
   const solid = o.i.length;
   for (const [x, z] of legs) for (const s of [-1, 1]) o.drum(0.046, 0.011, 0.004, m4.all(m4.T(x + s * 0.021, FLOOR + 0.046, z + 0.012), sideways), B.body, M.brass, 28, 0.012);
-  return Object.assign(wind(o).mesh(g), { solid });
+  yield;
+  wind(o);
+  yield;
+  return Object.assign(o.mesh(g), { solid });
 }
 
 /** The 88 keys, their dampers and strings. A vertex's part is KEYS plus the key it belongs to. */
-function action(g: Gfx): Mesh {
+function* action(g: Gfx) {
   const o = new Geo();
   const quad = (p: V3[], n: V3, h: number[], part: number, mat: number, a = 0) => {
     o.i.push(o.n, o.n + 1, o.n + 2, o.n, o.n + 2, o.n + 3);
@@ -414,7 +432,7 @@ function action(g: Gfx): Mesh {
     quad([P(-1, 0, lo), P(1, 0, lo), P(1, 0, hi), P(-1, 0, hi)], front, [lo[3], lo[3], hi[3], hi[3]], part, mat);
     for (const s of [-1, 1]) quad([P(s, 0, lo), P(s, 1, lo), P(s, 1, hi), P(s, 0, hi)], [s, 0, 0], [lo[3], lo[3], hi[3], hi[3]], part, side, next[(s + 1) / 2]);
   };
-  KEY.forEach(({ black, x }, i) => {
+  const one = ({ black, x }: (typeof KEY)[number], i: number) => {
     const part = KEYS + i;
     if (black) block(x, [0.0072, -0.062, -0.19, KEY_Y - 0.01], [0.0052, -0.071, -0.19, KEY_Y + 0.017], part, M.black);
     // Its sides know the white key next to them, and are bare wood where that one has gone down.
@@ -439,8 +457,15 @@ function action(g: Gfx): Mesh {
     const u = i < 26 ? 0.115 : 0.12 + 0.1 * (i / 68);
     const z = mix(a[1], b[1], u);
     block(mix(a[0], b[0], u), [0.0045, z + 0.028, z - 0.028, y + 0.004], [0.0045, z + 0.024, z - 0.024, y + 0.04], part, M.white, M.black);
-  });
-  return wind(o).mesh(g);
+  };
+  for (const [i, k] of KEY.entries()) {
+    if (i % 22 === 21) yield;
+    one(k, i);
+  }
+  yield;
+  wind(o);
+  yield;
+  return o.mesh(g);
 }
 
 /** A head is an oval, in gaps between two lines, leaning like printed ones: the cosine and sine of that. */
@@ -448,29 +473,42 @@ const HEAD = [0.82, 0.58] as const;
 const TILT = [Math.cos(0.4), Math.sin(0.4)];
 
 /** The notes: the heads on the ribbon first (`heads` indices), then the great last one, a coin with a round opening, a stem and a flag. */
-function notes(g: Gfx): Mesh & { heads: number } {
+function* notes(g: Gfx) {
   const o = new Geo();
   const [c, s] = TILT;
   for (let k = 0; k < SLOTS; k++) o.sq([...HEAD, 0.36], 2, 2, B.heads + k, M.ink, ([x, y, z]) => [x * c - y * s, x * s + y * c, z], 9, 18);
   const heads = o.i.length;
+  yield;
   // One unit is the radius of the opening.
   o.lathe([[0, 1, 1], [0.05, 1.01], [0.06, 1.035], [0.05, 1.06], [0.02, 1.07, 1]], m4.id(), B.coin, M.string, 72);
   o.lathe([[0.02, 1.07, 1], [0.04, 1.14], [-0.02, 1.26], [-0.14, 1.31], [-0.3, 1.22], [-0.42, 0.85], [-0.46, 0]], m4.id(), B.coin, M.ink, 72);
+  yield;
   const stem = o.n;
   o.box(0.24, 4.35, 0.24, B.stem, M.ink, { r: 0.06, M: m4.T(1.17, 0.15, -0.16) });
   const out = spline<V2>([[1.06, 4.5], [1.2, 3.95], [1.62, 3.42], [2.06, 2.92], [2.3, 2.35], [2.26, 1.75], [2.02, 1.25]], 5);
   const back = spline<V2>([[2.02, 1.25], [2.04, 1.75], [1.94, 2.2], [1.66, 2.56], [1.28, 2.8], [1.06, 2.92]], 5);
   o.extrude([[...out, ...back.slice(1)]], 0.2, B.stem, M.ink, { M: m4.T(0, 0, -0.06) });
   weld(o, stem);
-  return Object.assign(wind(o).mesh(g), { heads });
+  yield;
+  wind(o);
+  yield;
+  return Object.assign(o.mesh(g), { heads });
 }
 
 /** Give vertices that share a place one normal, from vertex `first` on. These parts are plain ink, so only their outline looks at it, and that would come apart at every edge. */
 function weld(o: Geo, first: number) {
+  const { v } = o;
   const sums = new Map<string, V3>();
-  const place = (k: number) => o.v.slice(k, k + 3).map((x) => x.toFixed(4)).join();
-  for (let k = first * VERTS; k < o.v.length; k += VERTS) sums.set(place(k), v3.add(sums.get(place(k)) ?? [0, 0, 0], [o.v[k + 3], o.v[k + 4], o.v[k + 5]]));
-  for (let k = first * VERTS; k < o.v.length; k += VERTS) o.v.splice(k + 3, 3, ...v3.norm(sums.get(place(k)) ?? [0, 0, 1]));
+  const place = (k: number) => `${v[k].toFixed(4)},${v[k + 1].toFixed(4)},${v[k + 2].toFixed(4)}`;
+  const all: V3[] = [];
+  for (let k = first * VERTS; k < v.length; k += VERTS) {
+    const at = place(k);
+    let sum = sums.get(at);
+    if (!sum) sums.set(at, (sum = [0, 0, 0]));
+    for (let c = 0; c < 3; c++) sum[c] += v[k + 3 + c];
+    all.push(sum);
+  }
+  all.forEach((sum, i) => v3.norm(sum).forEach((x, c) => (v[(first + i) * VERTS + 3 + c] = x)));
 }
 
 // ---- Shading.
@@ -762,11 +800,11 @@ const CUE = 0.6;
 
 /** A concert grand that plays by itself. The line runs along its keys, goes in, and comes out as music. */
 export class Piano extends World {
-  readonly id = "piano";
-  private body: Mesh & { solid: number };
-  private action: Mesh;
+  detail: World["detail"] = [[0.06, 1.1, -0.42], 0.99];
+  private body!: Mesh & { solid: number };
+  private action!: Mesh;
   private ground: Mesh;
-  private notes: Mesh & { heads: number };
+  private notes!: Mesh & { heads: number };
   /** Stems and beams, and the shadows of the notes on the ribbon, written anew every frame. */
   private beams: Mesh;
   private ink = new Float32Array((SLOTS * STEM + BEAM_STEPS * STEP) * VERTS);
@@ -802,9 +840,6 @@ export class Piano extends World {
 
   constructor(g: Gfx, k: Kit) {
     super(g, k);
-    this.body = body(g);
-    this.action = action(g);
-    this.notes = notes(g);
     // As far as the shadow ever falls: the rest of the floor is not seen.
     this.ground = new Geo().sheet([-0.64, FLOOR, 0.1], [1.64, 0, 0], [0, 0, -3.5], 0, 0, [1, 1]).mesh(g);
     const idx: number[] = [];
@@ -825,7 +860,11 @@ export class Piano extends World {
     this.mats = k.pack([plain(CREAM), plain(CREAM), pale, plain(INK), pale, plain(CREAM), plain(INK), plain(CREAM), pale, { ...pale, from: -0.95, full: -0.25, lo: 0.55, pitch: 1.4, flow: true }, plain(ORANGE), plain(ORANGE)]);
   }
 
-  layout(env: Env) {
+  *layout(env: Env) {
+    this.body ??= yield* body(this.g);
+    this.action ??= yield* action(this.g);
+    this.notes ??= yield* notes(this.g);
+    yield;
     const { W, H, phone, lines, words, ask } = env;
     // The eye stands a step behind the page turner, from where the whole lid is in sight. The lens is aimed left of the piano, near the last note, so the next world sits in the middle of its opening.
     const eye: V3 = [1.69, 1.825, 1.685];
@@ -872,10 +911,13 @@ export class Piano extends World {
     this.h0 = 0.14;
     this.lat0 = 0.3;
     // The eye comes from far to the right of where it ends up, and would look along the keys. So until we are in, the piano is turned to face it and stands in the middle of the window, on a phone a little nearer.
+    this.aim = phone ? [0.19, -0.06] : [0.25, -0.04];
     this.still = this.St;
     this.turn = phone ? 0.16 : 0.5;
     this.shift = phone ? [-0.82, 0.2, 0.35] : [-1.15, 0.12, 0];
     this.floor = this.k.pack([floor(this.bg, 0.9)]);
+
+    yield;
 
     // The great note: where it hangs, how large, how near. Units of the piano, from the middle of its body.
     const mid = on([0, RIM_Y, -0.7]);
@@ -937,11 +979,13 @@ export class Piano extends World {
     const tip: V2 = [n[0] + R * 2.1, n[1] - R * 1.75];
     const swing = [0.3, 0.55, 0.8].map((t) => u(mix(from[0], tip[0], t), mix(from[1], tip[1], t ** 1.8), mix(depth, near * 1.03, t), mix(0.155, 0.135, t), [0, 0.3, 0.95]));
     const K = [...start, ...over, ...keys, ...climb, ...arch, ...swing, u(...tip, near * 1.03, 0.075, [0, 0.3, 0.95])];
+    yield;
     const STEPS = 16;
     const path = this.lay(new Geo(), K, 0, M.ribbon, { steps: STEPS, smooth: 20, nv: 3 });
     // lay() puts two knots of its own in front.
     const knot = (k: Knot) => path.S[(K.indexOf(k) + 2) * STEPS];
     this.marks = { keys: knot(over[1]), treble: knot(climb[0]), out: knot(arch[0]), end: path.S[path.S.length - 1] };
+    yield;
     if (this.ribbon) this.g.free(this.ribbon.mesh);
     // Short steps where it turns sharply, over the arm, up from the keys and round the curl; long ones where it lies straight along them.
     const steps: [until: number, step: number][] = [
@@ -954,6 +998,8 @@ export class Piano extends World {
     ];
     const step = (s: number) => steps.find(([until]) => s < until)?.[1] ?? 0.028;
     this.ribbon = new Ribbon(this.g, path, step, knot(over[1]), m4.dir(this.Si, [0.1, -0.1, -0.9]), knot(climb[6]));
+
+    yield;
 
     // The notes along it, from its end back toward the piano, as far apart as the gaps between its lines are wide. Both are measured where they are seen, so they stay even where it turns away.
     let s = this.marks.end - this.hole * 3.8;
@@ -987,14 +1033,15 @@ export class Piano extends World {
     this.bones.set(m4.all(this.Si, here, m4.S(R)), B.stem * 16);
   }
 
-  update(t: number) {
+  update(t: number, dt: number) {
     const { arrive: a, leave, marks, ribbon, hole } = this;
     const { rest, n } = ribbon;
     const len = marks.end;
     const calm = 1 - ss(0.02, 0.28, leave);
     // Outside the window it plays by the clock of the page. While we come through, only the great note touches the keys, and the music is set to its pickup.
-    if (a < CUE) this.since = t;
-    const now = (a < CUE ? t / TICK : PICKUP + (t - this.since) / TICK) % TICKS;
+    if (a < CUE && dt) this.since = t; // without a dt it is only being tried out
+    // That clock goes back when somebody turns the motion off.
+    const now = (((a < CUE ? t / TICK : PICKUP + (t - this.since) / TICK) % TICKS) + TICKS) % TICKS;
     this.stand(a);
     this.flow = t * 0.06;
     this.gleam = 0.02 * Math.sin(t * 0.7);

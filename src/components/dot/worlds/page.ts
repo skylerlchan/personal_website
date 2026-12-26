@@ -11,7 +11,6 @@ const PEN = strokes();
  * holds the first page, so the way on is the way back to the start.
  */
 export class Page extends World {
-  readonly id = "contact";
   private p: ReturnType<typeof pagePrograms>;
   private ink: Ink | null = null;
   private em = 100;
@@ -20,11 +19,12 @@ export class Page extends World {
   constructor(g: Gfx, k: Kit) {
     super(g, k);
     this.p = pagePrograms(g);
+    this.first = [this.p.tube, this.p.paper];
     this.near = 3;
     this.far = 200000;
   }
 
-  layout(env: Env) {
+  *layout(env: Env) {
     const { W, H, phone, words, free, marks } = env;
     const f = (this.f = phone ? 720 : 1100);
     // The dot belongs to the printed "hi": it sits over the dotless i, wherever that is on this screen.
@@ -40,6 +40,8 @@ export class Page extends World {
     this.h0 = f * 0.16;
     this.axis = [W / 2 - D[0], D[1] - H * 0.45];
     this.win = phone ? W * 0.5 : H * 0.42;
+    // The dot is the one thing to see here from afar, so it stands well inside the window.
+    this.aim = [(0.75 * this.axis[0]) / (this.dt + this.e), (0.75 * this.axis[1]) / (this.dt + this.e)];
 
     // The signature: under the headline on a phone, beside it on a wide screen.
     const x0 = phone ? W * 0.09 : Math.max(free.x0, i.x1 + W * 0.05);
@@ -85,11 +87,11 @@ export class Page extends World {
       sweep = [[x, y], [x + 0.12 * em, up(0.17)], [x + 0.16 * em, up(0.45)], [x + 0.05 * em, up(0.74)], [mix(x, 0, 0.18), up(0.93)], [mix(x, 0, 0.42), top * 1.04], [mix(x, 0, 0.7), top * 1.07], [mix(x, 0, 0.9), top * 1.06], [0, top], [u[0] * r * 1.6, u[1] * r * 1.7], [u[0] * r * 0.86, u[1] * r * 0.86]];
     }
     this.g.free(this.ink);
-    this.ink = inkMesh(
+    this.ink = yield* inkMesh(
       this.g,
       [
         joined([{ free: true, pts: way, r: (t) => mix(rim.w, pw * lift, ss(0, 0.62, t)) }, { pts: S, r: () => pw, lam: (t) => mix(lift, 0.92, t) }], f, way.length - 1),
-        joined([{ pts: PEN.k.map(at), r: () => pw, lam: (t) => mix(0.92, 0.81, t) }, flourish(sweep, r, f, pw, 0.81, u)], f),
+        joined([{ pts: PEN.k.map(at), r: () => pw, lam: (t) => mix(0.92, 0.81, t) }, flourish(relax(spline(sweep, 26), 420) as V2[], r, f, pw, 0.81, u)], f),
       ],
       f,
       em,
@@ -106,8 +108,8 @@ export class Page extends World {
   draw(v: View) {
     const ink = this.ink!;
     const { arrive } = this;
-    // Signed by the scroll: a thumb on the glass is a thumb on the pen. It has reached the page by the time we have.
-    const reach = arrive < 0.5 ? ink.lead * clamp((arrive - 0.36) / 0.14) : mix(ink.lead, ink.run * 1.01, clamp((arrive - 0.5) / 0.44));
+    // Signed by the scroll: a thumb on the glass is a thumb on the pen. The line is waiting at the start of the S.
+    const reach = arrive < 0.5 ? ink.lead : mix(ink.lead, ink.end, clamp((arrive - 0.5) / 0.44));
     drawSheet(this.g, this.p, v, this.f, {
       ink,
       ground: CREAM,

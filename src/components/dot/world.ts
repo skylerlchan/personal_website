@@ -1,5 +1,5 @@
 import { CREAM, INK, ORANGE, type Kit, type Shadow } from "./engrave";
-import type { Gfx } from "./gl";
+import type { Gfx, Prog } from "./gl";
 import type { Geo } from "./geo";
 import { clamp, m4, mix, relax, spline, v3, type M4, type RGB, type V2, type V3 } from "./math";
 
@@ -15,7 +15,7 @@ export type Env = {
   lines: Rect[];
   /** Elements in the words marked data-mark="name". */
   marks: Record<string, Rect>;
-  /** The part of the screen that is free for the subject: under the bar, above or beside the words. */
+  /** The part of the screen that is free for the subject: above the words on a phone, beside them on a wide screen, where the bar and the button float over its lower right corner. */
   free: Rect;
   /** Where the "Ask my AI anything" button floats, over everything. */
   ask: Rect;
@@ -60,7 +60,6 @@ export type Laid = { P: V3[]; W: number[]; U: V3[]; S: number[]; at(s: number): 
  * camera-aligned world.
  */
 export abstract class World {
-  abstract readonly id: string;
   /** The flat ground colour. */
   bg: RGB = INK;
   near = 0.05;
@@ -96,10 +95,17 @@ export abstract class World {
   /** Set each frame before update(): 0 to 1 as we fall out of this world, and as we fall into it. */
   leave = 0;
   arrive = 0;
-  /** Units of the next world per unit of this one, and the turn between them. Set by the route. */
-  sig = 1;
-  gam = 0;
+  /** Set with them. 1: somebody wants to see what is in the way out, though we are still at rest: a finger is on a name, or we are about to fall into a world that does not follow on the route. A way out that is shut or behind something then has to show itself. */
+  ajar = 0;
+  /** The ground of the world in the way out. */
+  into: RGB = INK;
+  /** Through the way out of another world a picture is seen from straight ahead. One that has its middle elsewhere says where to look from: so far to the side and up, for every unit of distance from the window. See centre(). */
+  aim: V2 = [0, 0];
+  /** What there is to see of it in a small round window of the bar: a scene point, and how much around it. Without this it is whatever stands in the middle. */
+  detail?: [at: V3, r: number];
   stamp = -1;
+  /** The programs it cannot be shown without, if that is not all of its own and the shapes of the kit. The others draw the same faster, or what comes later: ask g.has() for them. */
+  first?: Prog[];
 
   /** Scene to camera-aligned world, and back. */
   St: M4 = m4.id();
@@ -110,8 +116,8 @@ export abstract class World {
     readonly k: Kit,
   ) {}
 
-  /** Place the camera and anything that depends on the screen. Called on build and on every resize. */
-  abstract layout(env: Env): void;
+  /** Make the shapes, if they are not there yet, and place the camera and whatever else depends on the screen. Called before the first picture, and again whenever the screen has changed. In steps, if it takes more than a few milliseconds: see docs/STYLE.md, section 8. */
+  abstract layout(env: Env): void | Generator<void>;
   /** Animate. t is seconds since the page opened, dt since the last frame. Read leave and arrive here. */
   update?(t: number, dt: number): void;
   /** Draw shadow maps here, never in draw(). */
@@ -142,6 +148,19 @@ export abstract class World {
     this.win = o.win ?? (env.phone ? env.W * 0.5 : env.H * 0.36) / o.px;
     this.near = d * 0.012;
     this.far = d * 40;
+    this.aim = [0, 0];
+  }
+
+  /**
+   * Seen from afar, through the way out of another picture: put the scene
+   * point p in the middle of that window, or x to the right and y up from
+   * there, in radii of it. For a picture that does not stand in the middle
+   * of its own screen. Call it in layout(), once axis and win are set.
+   */
+  protected centre(p: V3, x = 0, y = 0) {
+    const q = m4.pt(this.St, p);
+    const d = this.X[2] + this.e - q[2];
+    this.aim = [(this.axis[0] - q[0] + x * this.win) / d, (this.axis[1] - q[1] + y * this.win) / d];
   }
 
   /**
@@ -179,6 +198,14 @@ export abstract class World {
         if (!P.some(([u, w]) => env.lines.some((r) => x + u * px * k > r.x0 - 12 && x + u * px * k < r.x1 + 12 && at[1] + w * px * k > r.y0 && at[1] + w * px * k < r.y1 + 4))) return [[x, at[1]], px * k];
       }
     return [at, px];
+  }
+
+  /** The camera for that, as large as a circle of radius r around c, in CSS pixels. It stands where it does at rest: only the lens is another. */
+  portrait(c: V2, r: number): Cam {
+    const { detail, dt, f } = this;
+    const [x, y, far] = detail ? this.shot(detail[0]) : [...this.c, 1];
+    const k = r / (((detail ? detail[1] / far : 0.75 * this.win) * f) / dt);
+    return { X: this.X, psi: 0, f: f * k, c: [c[0] + (this.c[0] - x) * k, c[1] + (this.c[1] - y) * k] };
   }
 
   /** Common camera values for drawing in scene coordinates. */
@@ -236,7 +263,6 @@ export abstract class World {
     return along(P, W, U);
   }
 }
-
 
 /** Points of a polyline at a given length along it. */
 function along(P: V3[], W: number[], U: V3[]): Laid {

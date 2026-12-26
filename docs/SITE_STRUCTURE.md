@@ -72,7 +72,6 @@ src/
 │   ├── globals.css
 │   └── api/
 │       ├── contact/route.ts        # contact form handler
-│       ├── llm-context/route.ts    # machine-readable site context for LLMs
 │       └── telegram-status/route.ts
 ├── components/
 │   ├── layout/             # Navbar (client), Footer

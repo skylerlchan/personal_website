@@ -106,14 +106,15 @@ export function spline<T extends number[]>(P: T[], n: number): T[] {
   o.push([...P[P.length - 1]] as T);
   return o;
 }
-/** Smooth a polyline in place, ends held. */
+/** Smooth a polyline in place, ends held. In one flat buffer meanwhile: it goes over every point hundreds of times. */
 export function relax(P: number[][], times: number, k = 0.3) {
-  for (let q = 0; q < times; q++)
-    for (let i = 1; i < P.length - 1; i++) {
-      const a = P[i - 1];
-      const p = P[i];
-      const b = P[i + 1];
-      for (let c = 0; c < p.length; c++) p[c] += (a[c] + b[c] - 2 * p[c]) * k;
-    }
+  const d = P[0].length;
+  const v = new Float64Array(P.length * d);
+  P.forEach((p, i) => v.set(p, i * d));
+  for (let q = 0; q < times; q++) for (let i = d; i < v.length - d; i++) v[i] += (v[i - d] + v[i + d] - 2 * v[i]) * k;
+  P.forEach((p, i) => p.forEach((_, c) => (p[c] = v[i * d + c])));
   return P;
 }
+
+/** The same view with everything a little farther away in depth, but not on the screen. */
+export const back = (vp: M4, d: number): M4 => vp.map((x, i) => (i % 4 === 2 ? x + d * vp[i + 1] : x));

@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { sessions, turnsOf, type Ask, type SessionRef } from "@/lib/asks";
 import { asksKey, COOKIE, keyMatches } from "@/lib/asks-auth";
+import "./asks.css";
 
 /**
  * What people ask the chat. His eyes only.

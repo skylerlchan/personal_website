@@ -35,14 +35,6 @@ export type Walkthrough =
 export const WALKTHROUGHS: Walkthrough[] = [
   // Example entries — replace src with real Screen Studio / Arcade URLs.
   // {
-  //   slug: "withai-platform",
-  //   kind: "video",
-  //   title: "WithAI Platform overview",
-  //   blurb: "60-second walkthrough of the analyst console.",
-  //   src: "/videos/withai-platform.mp4",
-  //   poster: "/images/projects/withai/poster.jpg",
-  // },
-  // {
   //   slug: "hoverloon-control",
   //   kind: "iframe",
   //   title: "Hoverloon control loop",

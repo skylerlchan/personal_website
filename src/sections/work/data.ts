@@ -13,7 +13,7 @@ export type WorkItem = {
 export const WORK: WorkItem[] = [
   {
     slug: "multiplier",
-    company: "Multiplier — WithAI Research",
+    company: "Multiplier",
     role: "Founding Engineer",
     period: "2026 — Present",
     blurb:

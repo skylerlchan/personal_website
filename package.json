@@ -4,9 +4,11 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "cross-env NODE_ENV=production next build",
+    "build": "node scripts/dot.mjs && cross-env NODE_ENV=production next build && node scripts/line.mjs",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "look": "node scripts/look.mjs",
+    "test": "node --test --test-reporter=spec \"tests/*.test.mjs\""
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.128.0",
@@ -27,8 +29,10 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "cross-env": "^10.1.0",
+    "esbuild": "0.28.2",
     "eslint": "^9",
     "eslint-config-next": "16.1.6",
+    "playwright-core": "1.65.0",
     "postcss": "^8.5.6",
     "tailwindcss": "^4.2.1",
     "typescript": "^5"

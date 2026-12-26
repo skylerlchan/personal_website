@@ -149,7 +149,6 @@ function pose(t: number, ph: number, amp: number, look: number, cam: V3): M4[] {
 
 /** A robot dog walks a road that is the line, with a parcel on its back. Its lens is the way on. */
 export class Dog extends World {
-  readonly id = "exahuman";
   private body: Mesh;
   private road: Mesh | null = null;
   private glint: Prog;

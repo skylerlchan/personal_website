@@ -118,7 +118,7 @@ function keep(net: Float32Array, at: number, z: Float32Array) {
  * soft heavy ball that falls into it, and a wall that sends the ball back.
  * Everything that moves in this world is read from here.
  */
-function strike(): Hit {
+function* strike(): Generator<void, Hit> {
   const n = NX * NY;
   // Left and right are the same, so it is worked out for the right half and mirrored: from the middle on, so many nodes in each row.
   const wide = new Int32Array(NY);
@@ -152,7 +152,7 @@ function strike(): Hit {
   let wall = 0;
   let fast = 0;
   let step = 0;
-  for (; step < most * 2 && !(wall && c <= BALL); step++) {
+  const next = () => {
     const t = step * h;
     // Rubber on strings: stiff, and it sticks, so they move as one until the ball lifts off.
     let F = 0;
@@ -174,9 +174,13 @@ function strike(): Hit {
     c += h * u;
     press += (F - press) * 0.09;
     felt += (press - felt) * 0.09; // rubber takes a moment to give
-    if (step % 2) continue;
+    if (step % 2) return;
     keep(net, (step / 2) * n, z);
     run.set([c, felt, deep], (step / 2) * 3);
+  };
+  for (; step < most * 2 && !(wall && c <= BALL); step++) {
+    if (step % 60 === 0) yield;
+    next();
   }
   const frames = Math.ceil(step / 2);
   return { net: net.subarray(0, frames * n), frames, round: frames * 2 * h, off, wall, run };
@@ -199,7 +203,7 @@ const SHAFT: V3[] = [
 ];
 
 /** The racket without its strings. Returns how much of the mesh that is: the rest is a black sheet that fills the head. */
-function racket(o: Geo) {
+function* racket(o: Geo) {
   // Lines run along the frame, so its rings are whole hoops, one for each point of the frame's section. Those are close together, or a sliver of false light runs along every edge that turns away from us.
   const mid = Array.from({ length: 120 }, (_, j) => hoop((TAU * j) / 120));
   const outer = Array.from({ length: 120 }, (_, j) => hoop((TAU * j) / 120, RAIL[0]));
@@ -213,6 +217,7 @@ function racket(o: Geo) {
     B.racket,
     M.frame,
   );
+  yield;
   // The black strip the strings go through, all around the inside, its ends one over the other.
   const P: V3[] = [];
   const U: V3[] = [];
@@ -224,6 +229,7 @@ function racket(o: Geo) {
     U.push([(q[0] - p[0]) / RAIL[0], (q[1] - p[1]) / RAIL[0], 0]);
   }
   o.band(P, () => 0.0285, () => 0.003, U, 0, B.racket, M.black, 8);
+  yield;
   // The bumper: a rubber shell over the tip that sinks into the frame on the way down. Most of its points are where it can be seen.
   const shell: V2[] = [[-1, 0.8], [0.1, 0.92], [0.75, 0.82], [1, 0.55], [1, 0], [1, -0.55], [0.75, -0.82], [0.1, -0.92], [-1, -0.8]];
   o.loft(
@@ -239,6 +245,7 @@ function racket(o: Geo) {
     M.guard,
     [1, 7],
   );
+  yield;
   // Throat and shaft, in one flowing piece.
   const ring = (y: number, x: number, z: number, e = 0.7): V3[] => Array.from({ length: 28 }, (_, j) => [x * pw(Math.cos((TAU * (j + 0.5)) / 28), e), y, z * pw(Math.sin((TAU * (j + 0.5)) / 28), e)]);
   const from = o.n;
@@ -328,7 +335,7 @@ type Gut = {
  * tip, and then the middle one, down through them all. That is the one the
  * ball takes with it.
  */
-function string(g: Gfx): Gut {
+function* string(g: Gfx): Generator<void, Gut> {
   type Pt = { x: number; y: number; lift: number; pin: number; at: number; no: number };
   const path: Pt[] = [];
   /** Where on the frame a string goes through it. */
@@ -380,6 +387,7 @@ function string(g: Gfx): Gut {
   }
   const crosses = path.length;
   main(MIDDLE, false);
+  yield;
   // Length so far; when each string is begun and done; when a main gets its cross.
   const S = [0];
   for (let i = 1; i < path.length; i++) S.push(S[i - 1] + Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y));
@@ -400,7 +408,7 @@ function string(g: Gfx): Gut {
     f[nf++] = b;
     f[nf++] = c;
   };
-  path.forEach((p, i) => {
+  const step = (p: Pt, i: number) => {
     const a = path[Math.max(0, i - 1)];
     const b = path[Math.min(path.length - 1, i + 1)];
     const l = Math.hypot(b.x - a.x, b.y - a.y) || 1;
@@ -416,7 +424,12 @@ function string(g: Gfx): Gut {
       tri(d, c, c + nv);
       tri(d, c + nv, d + nv);
     }
-  });
+  };
+  for (let i = 0; i < path.length; i++) {
+    if (i % 400 === 0) yield;
+    step(path[i], i);
+  }
+  yield;
   // Its outline is flat: two of the corners are enough.
   const tube = nf;
   for (let c = 0; c + nv < path.length * nv; c += nv) {
@@ -582,20 +595,19 @@ function stand({ p, n, y }: Pose): M4 {
  * us, and hangs before our eyes. One of its two dots is the way on.
  */
 export class Squash extends World {
-  readonly id = "squash";
   /** The racket, and how much of that mesh is the racket itself. */
-  private solid: Mesh;
-  private body: number;
+  private solid!: Mesh;
+  private body = 0;
   /** The ball, and how much of that mesh is its plain skin. */
-  private ball: Mesh;
-  private skin: number;
-  private gut: Gut;
+  private ball!: Mesh;
+  private skin = 0;
+  private gut!: Gut;
   private trace: Cord;
   private tape: Mesh | null = null;
   /** The line from the window to the racket: its mesh; how it is laid while we fall, at rest, and as a part of the racket; and how much each point is a part of the racket. */
   private lead: { m: Mesh; v: Float32Array; far: Float32Array; home: Float32Array; own: Float32Array; k: Float32Array } | null = null;
-  private hit: Hit;
-  private bed: WebGLTexture;
+  private hit!: Hit;
+  private bed!: WebGLTexture;
   private net: Prog;
   private mats!: Packed;
   private bones = new Float32Array(3 * 16);
@@ -610,12 +622,12 @@ export class Squash extends World {
   private arch: V2 = [1, 1];
 
   /** Seconds of the loop for each moment of the physics, how long the loop is, and when the ball hangs before us. */
-  private when: Float32Array;
-  private loop: number;
-  private rest0: number;
+  private when!: Float32Array;
+  private loop = 0;
+  private rest0 = 0;
   /** When it comes free of the strings and of the wall, and starts to wobble. */
-  private freed: V2;
-  private clock: number;
+  private freed: V2 = [0, 0];
+  private clock = 0;
   private now = 0;
   private flow = 0;
   /** From the place where the racket waits for us, 0, to where it rests, 1. */
@@ -631,19 +643,16 @@ export class Squash extends World {
 
   constructor(g: Gfx, k: Kit) {
     super(g, k);
-    const o = new Geo();
-    this.body = racket(o);
-    this.solid = o.mesh(g);
-    const b = new Geo();
-    this.skin = rubber(b);
-    this.ball = b.mesh(g);
-    this.gut = string(g);
     this.trace = new Cord(g);
     this.net = g.program(NET_VS, NET_FS);
     this.pan = [0.04, 0.62];
-    const hit = (this.hit = strike());
+  }
+
+  /** The hit, as the card and the clock need it. */
+  private film(hit: Hit) {
+    this.hit = hit;
     // The string bed over time is one block of numbers the card can look into anywhere, smoothly.
-    const { gl } = g;
+    const { gl } = this.g;
     this.bed = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_3D, this.bed);
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.R16F, NX, NY, hit.frames, 0, gl.RED, gl.FLOAT, hit.net);
@@ -666,11 +675,31 @@ export class Squash extends World {
     this.clock = this.rest0;
   }
 
-  layout(env: Env) {
-    const { W, H, phone, free, words, ask } = env;
+  *layout(env: Env) {
+    if (!this.solid) {
+      const o = new Geo();
+      this.body = yield* racket(o);
+      yield;
+      this.solid = o.mesh(this.g);
+      yield;
+    }
+    if (!this.ball) {
+      const o = new Geo();
+      this.skin = rubber(o);
+      this.ball = o.mesh(this.g);
+      yield;
+    }
+    this.gut ??= yield* string(this.g);
+    if (!this.hit) {
+      const hit = yield* strike();
+      yield;
+      this.film(hit);
+      yield;
+    }
+    const { W, H, phone, free, words, lines, ask } = env;
     // On the picture: the sweet spot and the scale there, and the ball with its radius.
     const r = phone ? W * 0.205 : H * 0.17;
-    const at: V2 = phone ? [W * 0.435, mix(free.y0, free.y1, 0.48)] : [W * 0.45 + (H < 420 ? Math.max(0, 2.25 * H - W) * 0.18 : 0), H * 0.41]; // on a small phone's side, clear of the title
+    const at: V2 = phone ? [W * 0.435, mix(free.y0, free.y1, 0.48)] : [W * 0.45, H * 0.41];
     const ball: V2 = phone ? [W - r * 1.42, words.y0 - 14 - r * 1.12] : [W * 0.748, Math.min(H * 0.645, ask.y0 - 12 - r * 1.12)];
     // The handle leaves a phone by the top right corner, just under the bar: the taller the screen, the steeper the racket.
     const rise = phone ? Math.atan2(at[1] - free.y0 - 44, W - at[0]) : 0.33;
@@ -679,13 +708,18 @@ export class Squash extends World {
     // The eye is low and looks past the racket, so that the way out is seen from the side from which the dot on the next page shows in it.
     const aim: V2 = phone ? [ball[0] - f * 0.2, ball[1] + f * 0.14] : [ball[0] - f * 0.15, ball[1] + f * 0.03];
     this.rest(env, { focus: [0, 0, 0], at: aim, px, f, win: (phone ? W * 0.68 : H * 0.53) / px });
+    this.detail = [this.seen(mix(at[0], ball[0], 0.6), mix(at[1], ball[1], 0.6)), (1.9 * r) / px];
     const door: V3 = [this.axis[0], this.axis[1], this.X[2] + this.e];
     const by = (x: number, y: number, z: number): V3 => [door[0] + x, door[1] + y, z];
-    /** Held with the sweet spot at (x, y) on the picture, k times as far away as the middle of the scene, or as much lower as it takes to keep the frame clear of the bar. */
+    /** Held with the sweet spot at (x, y) on the picture, k times as far away as the middle of the scene. Or as much lower as it takes to have the whole frame on the screen, and on a small wide one as much to the right as the words beside it need. */
     const held = (x: number, y: number, k: number, rise: number, tilt: number, down: number) => {
-      const there = stand(pose(this.seen(x, y, k), this.X, rise, tilt, down));
-      const top = Math.min(H, ...OUTLINE.map((q) => this.mark(m4.pt(there, q))).filter((q) => q[0] < W).map((q) => q[1]));
-      return pose(this.seen(x, y + Math.max(0, (phone ? free.y0 : 66) - top), k), this.X, rise, tilt, down);
+      const frame = () => {
+        const at = stand(pose(this.seen(x, y, k), this.X, rise, tilt, down));
+        return OUTLINE.map((q) => this.mark(m4.pt(at, q)));
+      };
+      y += Math.max(0, free.y0 - Math.min(H, ...frame().filter((q) => q[0] < W).map((q) => q[1])));
+      if (!phone) x += Math.max(0, ...frame().flatMap(([a, b]) => lines.filter((l) => b > l.y0 - 8 && b < l.y1 + 8).map((l) => l.x1 + 14 - a)));
+      return pose(this.seen(x, y, k), this.X, rise, tilt, down);
     };
     this.pose = {
       far: phone ? pose(by(-0.28, -0.38, 0.1), door, 0.95, 0.5, 0.73) : pose(by(-0.34, -0.32, 0), door, 0.8, 0.6, 0.63),
@@ -693,6 +727,8 @@ export class Squash extends World {
       hit: phone ? held(W * 0.49, at[1] + 14, 0.69, rise * 0.8, 0.45, 0.73) : held(W * 0.49, H * 0.42, 0.9, rise * 0.8, 0.55, 0.63),
     };
     this.wait = phone ? by(0.2, -0.42, 0.5) : by(0.25, -0.3, 0.4);
+    // From afar racket and ball stand in the middle of the window.
+    this.centre(phone ? by(-0.1, -0.27, 0.1) : by(-0.12, -0.22, 0.05));
     this.hang = this.seen(...ball, (BALL * px) / r);
     this.gauge = GUT * (phone ? 1.2 : 1);
     this.thick = phone ? W * 0.0145 : H * 0.0125;
@@ -714,7 +750,8 @@ export class Squash extends World {
       black: flat(INK),
     };
     this.mats = this.k.pack((Object.keys(M) as (keyof typeof M)[]).map((name) => rows[name]));
-    this.wind(env);
+    yield;
+    yield* this.wind(env);
   }
 
   /**
@@ -723,7 +760,7 @@ export class Squash extends World {
    * there it goes straight into the frame in plain sight, as the first string,
    * and the grip has a tape of its own.
    */
-  private wind(env: Env) {
+  private *wind(env: Env) {
     const { g, gauge, gut } = this;
     const { W, H, phone } = env;
     const home = stand(this.pose.home);
@@ -745,6 +782,7 @@ export class Squash extends World {
     );
     g.free(this.tape);
     this.tape = o.mesh(g);
+    yield;
 
     /** The line as it hangs for one place of the racket: from the window through three points, turning its face to us, and into it. */
     const lane = (at: M4, by: [p: V3, w: number][]) => {
@@ -766,6 +804,7 @@ export class Squash extends World {
     const [hx, hy, hk] = this.mark(m4.pt(home, [...gut.door, 0]));
     const far = lane(stand(this.pose.far), phone ? [through(1.2, 0.04, 0.5, 0.036), through(0.47, -0.22, 0.9, 0.034), through(0.21, -0.21, 1.2, 0.028)] : [through(1.33, 0.13, 0.45, 0.036), through(0.55, 0.055, 0.9, 0.034), through(0.43, 0.21, 1.35, 0.034)]);
     const near = lane(home, phone ? [shown(W * 1.25, hy - W * 0.03, 0.8, 0.032), shown(W, hy + W * 0.03, 0.9, 0.036), shown(mix(hx, W, 0.4), hy + W * 0.045, mix(hk, 0.9, 0.4), 0.028)] : [shown(W * 1.1, H * 0.33, 1.25, 0.034), shown(W * 1.01, H * 0.39, 1.4, 0.036), shown(W * 0.935, H * 0.35, 1.52, 0.036)]);
+    yield;
     const own = new Float32Array(near.v);
     const inv = m4.rigidInv(home);
     for (let q = 0; q < own.length; q += 10) {
@@ -828,13 +867,12 @@ export class Squash extends World {
   }
 
   update(t: number, dt: number) {
-    const { leave, arrive, hit, loop, gut } = this;
-    // Time runs while we rest here. Leaving stops it, and winds the ball to where it hangs before us, wherever it was.
-    if (arrive < 0.9) this.clock = this.rest0;
-    this.clock += dt * (1 - ss(0, 0.05, leave)) * ss(0.95, 1, arrive);
-    if (leave > 0) this.clock = Math.min(this.clock, loop - 1e-3);
-    this.clock %= loop;
-    const held = Math.max(ss(0, 0.32, leave), 1 - ss(0.9, 1, arrive));
+    const { leave, arrive, ajar, hit, loop, gut } = this;
+    // Leaving winds the ball to where it hangs before us, wherever it was. So does wanting to look into it.
+    const held = Math.max(ss(0.02, 0.32, leave), 1 - ss(0.9, 0.98, arrive), ss(0, 1, ajar));
+    // Time runs while we rest here, a little before or after the stop too, and stands still once the ball is being wound: or the loop would show its seam.
+    if (arrive < 0.9 && dt) this.clock = this.rest0;
+    this.clock = (this.clock + dt * (1 - ss(0.0005, 0.002, held))) % loop;
     const sec = mix(this.clock, this.rest0, held);
     const now = (this.now = this.phys(sec));
     this.flow -= dt * 0.05;

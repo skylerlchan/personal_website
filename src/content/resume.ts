@@ -1,5 +1,3 @@
-import { SITE_CONFIG } from "@/lib/constants";
-
 /**
  * The facts, in one place.
  *
@@ -7,9 +5,7 @@ import { SITE_CONFIG } from "@/lib/constants";
  * resume, and the countable ones are checked against the source: the
  * Marketplace gallery API for Beta Flow, his own repo for the Kalshi trades.
  *
- * Standing exclusions, never on a public page: the seed round and the
- * valuation (real, publicly reported, and not his accomplishment), client
- * AUM, and "written in high school", which he asked to drop.
+ * Other people's money and numbers stay out: ask him before adding any.
  */
 
 export type Group = "work" | "projects" | "hobbies" | "contact";
@@ -60,7 +56,9 @@ export const GROUPS: { id: Group; label: string }[] = [
   { id: "contact", label: "Contact" },
 ];
 
-export const ENTRIES: Entry[] = [
+/** The list below, and the type checker knows the ids in it. */
+const known = <Id extends string>(all: (Entry & { id: Id })[]) => all;
+export const ENTRIES = known([
   {
     id: "multiplier",
     place: "Multiplier",
@@ -78,14 +76,25 @@ export const ENTRIES: Entry[] = [
   {
     id: "exahuman",
     match: ["Exahuman", "teleoperation", "teleop"],
-    claim: "Robots you install skills on, like apps",
+    claim: "Drive a robot with your own hands, and feel what it touches",
     group: "projects",
     when: "Aug 2026 to now",
-    org: "Princeton Robotics Club, founder and tech lead",
+    org: "Exahuman, co-founder",
     title: "Exahuman",
-    line: "A robot teleoperation lab. Founded the lab, secured $4,500 in funding, and recruited a 5-person research team. I'm working on silent electric actuators, fibers that contract like muscles; this gets us off gearboxes and lets us imitate muscles more accurately. Right now we're focused on a robotic dog that can do delivery, to solve the last 50-foot problem, and on making teleoperation as seamless as possible. Ultimately, we're building humanoids.",
+    line: "We are building exoskeletons for the arm and hand. You wear one and the robot copies you, joint for joint. You feel what it grips. The same suit records training data with touch, so robots can learn from it. It grew out of the robot teleoperation lab I founded in the Princeton Robotics Club, with $4,500 in funding and a 5-person team. Grip already works on our small test arms: when the robot's gripper meets a block, the trigger in your hand pushes back. It feels real. Fine, precise movement is the hard part.",
     stat: { value: "50 Hz", note: "leader to follower" },
     links: [{ label: "exahuman.io", href: "https://exahuman.io" }],
+  },
+  {
+    id: "gulpy",
+    match: ["Gulpy"],
+    claim: "Experiences that make the singularity worth living through",
+    group: "projects",
+    when: "Sep 2026 to now",
+    org: "Gulpy, Inc., founder",
+    title: "Gulpy",
+    line: "A game studio, built as a software factory: AI agents do much of the making. If AI does more and more of the work, people will still want to play, and to feel something. Early, with a waitlist at gulpy.ai.",
+    links: [{ label: "gulpy.ai", href: "https://gulpy.ai" }],
   },
   {
     id: "betaflow",
@@ -109,7 +118,7 @@ export const ENTRIES: Entry[] = [
     rail: "projects",
     match: ["BTC funding carry", "funding carry", "carry trade", "Sharpe", "Paragon"],
     claim: "A delta-neutral BTC funding-carry strategy",
-    group: "work",
+    group: "projects",
     when: "Jan 2025 to May 2026",
     org: "Paragon Global Investments, quant developer",
     title: "BTC funding carry",
@@ -128,7 +137,7 @@ export const ENTRIES: Entry[] = [
     when: "Jul 2025 to Jan 2026",
     org: "Princeton Robotics Club, founder and project lead",
     title: "Hoverloon",
-    line: "Aerial logistics with a blimp-drone hybrid. Founded the project, won $5,000 in club funding, and recruited and led an 8-person cross-disciplinary team across design, hardware and software. Developed prototypes and test aircraft; buoyant lift achieved 19x the drone's own payload capacity at roughly the same power draw, enabling extended flight. Indoor test flight in December 2025; the team pivoted to robot-arm teleoperation, now Exahuman, in February 2026.",
+    line: "Aerial logistics with a blimp-drone hybrid. Founded the project, won $5,000 in club funding, and recruited and led an 8-person cross-disciplinary team across design, hardware and software. Developed prototypes and test aircraft; buoyant lift achieved 19x the drone's own payload capacity at roughly the same power draw, enabling extended flight. Indoor test flight in December 2025. Then it failed: regulation stood in the way, and the physics did not hold up well enough. The team moved on to robot arms, now Exahuman, in February 2026.",
     stat: { value: "19x", unit: "payload", note: "from buoyant lift, same power draw" },
   },
   {
@@ -178,10 +187,10 @@ export const ENTRIES: Entry[] = [
     id: "piano",
     claim: "Classical pianist, Princeton Pianists Ensemble",
     group: "hobbies",
-    when: "Playing since childhood",
+    when: "14 years",
     org: "Princeton Pianists Ensemble",
     title: "Classical piano",
-    line: "Repertoire includes Ravel La Valse, Liszt Waldesrauschen, Bach Prelude and Fugue No. 24 in B minor, Debussy En blanc et noir I, Barber Souvenirs, Beethoven Sonata Op. 10 No. 2 II, Hiromi The Gambler, and the John Williams Harry Potter Medley. Eight recordings online.",
+    line: "I won competitions as a child, and had a deal with my parents: if a competition was abroad, they flew me there. That is how I got to see the world. Repertoire includes Ravel La Valse, Liszt Waldesrauschen, Bach Prelude and Fugue No. 24 in B minor, Debussy En blanc et noir I, Barber Souvenirs, Beethoven Sonata Op. 10 No. 2 II, Hiromi The Gambler, and the John Williams Harry Potter Medley. Eight recordings online.",
     links: [
       { label: "Hiromi", href: "https://www.youtube.com/watch?v=bbVHVRnYNCc" },
       { label: "John Williams", href: "https://www.youtube.com/watch?v=YyEYwovCLXQ" },
@@ -194,31 +203,27 @@ export const ENTRIES: Entry[] = [
     ],
   },
   {
+    id: "bristol",
+    match: ["Bristol", "Exeter", "Southampton", "Sunday roast"],
+    claim: "Two years in the UK, before Princeton",
+    group: "hobbies",
+    when: "Sep 2022 to Jul 2024",
+    title: "Bristol",
+    line: "I was a full-time missionary for The Church of Jesus Christ of Latter-day Saints, in Bristol, Exeter, Southampton and Wales. I had a great time, learned the culture, and ate a lot, Sunday roasts above all. My favorite thing there was walking around Bath.",
+  },
+  {
     id: "squash",
     match: ["Squash"],
     claim: "Club squash at Princeton",
     group: "hobbies",
-    when: "Princeton",
+    when: "2 years",
     title: "Squash",
-    line: "Club Squash, Princeton.",
+    line: "Two years in, with Club Squash at Princeton.",
   },
-];
+]);
+export type EntryId = (typeof ENTRIES)[number]["id"];
 
-/**
- * The spec sheet. Six numbers, each traceable to the resume: the audit that
- * produced them refuted anything it could not quote a source for.
- *
- * Two things are deliberately absent. "The first written in high school" was
- * cut from the papers line because he asked for that detail gone. The seed
- * round, the valuation and client AUM are not here and never go on a public
- * page.
- */
-export const ELSEWHERE = [
-  { label: "Email", href: `mailto:${SITE_CONFIG.email}` },
-  { label: "GitHub", href: "https://github.com/skylerlchan" },
-  { label: "LinkedIn", href: "https://www.linkedin.com/in/skylerchan" },
-  { label: "X", href: "https://x.com/SkylerChan17" },
-];
+export { ELSEWHERE } from "./elsewhere";
 
 /**
  * Questions and answers.
@@ -226,7 +231,8 @@ export const ELSEWHERE = [
  * These are his own words, from his TreeHacks 2027 application. They are the
  * best writing he has about himself, so they are quoted rather than
  * paraphrased. The first is reordered and has its TreeHacks references
- * removed; the rest are verbatim.
+ * removed, and the second no longer names a robot dog he has stopped working on;
+ * the rest are verbatim.
  */
 export const QA: { q: string; a: string[] }[] = [
   {
@@ -239,7 +245,7 @@ export const QA: { q: string; a: string[] }[] = [
   {
     q: "What do you want to work on in the next ten years?",
     a: [
-      "Just like how computing was initially confined to institutions and gradually transformed into the personal computer, I feel like personal robotics will go through the same transition very soon. I envision a future with general-purpose robots that you can install skills on, like apps, to do real-world tasks. I see human-robot interaction becoming a field where robots, working alongside humans, become the physical API for the real world. That is why I am working on a robotic dog that can do delivery, to solve the last 50-foot problem. Ultimately we are building humanoids, but right now we are focused on the dog and on making teleoperation as seamless as possible.",
+      "Just like how computing was initially confined to institutions and gradually transformed into the personal computer, I feel like personal robotics will go through the same transition very soon. I envision a future with general-purpose robots that you can install skills on, like apps, to do real-world tasks. I see human-robot interaction becoming a field where robots, working alongside humans, become the physical API for the real world. Ultimately we are building humanoids, but right now we are focused on making teleoperation as seamless as possible.",
       "Extending the personal computer analogy, in our lifetime the iPhone moment for robotics will come next, and hopefully we will have solved the AI alignment problem by then.",
     ],
   },

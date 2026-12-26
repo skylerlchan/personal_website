@@ -49,7 +49,7 @@ const TRAIL = 0.05;
 const stringX = (c: number) => FRAME[0] + (c - LAST / 2) * DX;
 const sheaveX = (i: number) => stringX(i * 2 + 0.5);
 
-/** Radius of the envelope: WIDE is R over the greatest value of the rest. GIRTH is the same for the shaders, u going from tail to nose. */
+/** Radius of the envelope: WIDE is R over the greatest value of the rest. GIRTH is the same for the shader, u going from tail to nose. */
 const WIDE = R * 2.308;
 const girth = (x: number) => {
   const u = clamp((x + 1) / 2, 1e-4, 0.9999);
@@ -58,14 +58,13 @@ const girth = (x: number) => {
 const GIRTH = `float girth(float u){return ${WIDE.toFixed(5)}*pow(u,.74)*sqrt(1.-u);}`;
 /** A point on the taut skin, or `off` outside it: x along the ship, a round it from the top toward us. */
 const skin = (x: number, a: number, off = 0): V3 => [x, (girth(x) + off) * Math.cos(a), (girth(x) + off) * Math.sin(a)];
-/** Where a point of the taut ship goes when gas is missing: the belly falls in and both ends hang. LIMP is the same for the shader. */
+/** Where a point of the taut ship goes when gas is missing: the belly falls in and both ends hang. The shader of the skin does the same. */
 const HANG = 0.7;
 const limp = ([x, y, z]: V3, slack: number): V3 => {
   const low = 0.5 - (0.5 * y) / Math.max(1e-4, Math.hypot(y, z));
   const k = 1 - slack * (0.35 + 0.6 * low * low);
   return [x, y * k - slack * HANG * x * x, z * k];
 };
-const LIMP = `vec3 limp(vec3 p,float s){float l=.5-.5*p.y/max(length(p.yz),1e-4);p.yz*=1.-s*(.35+.6*l*l);p.y-=s*${HANG}*p.x*p.x;return p;}`;
 
 // ---- The wind. Everything that floats or hangs here answers one gust.
 
@@ -269,12 +268,13 @@ function vane(o: Geo, outline: V2[], c: V2, r: number, thick: V2, T: M4, part: n
 }
 
 /** The quadcopter, k times full size. `cut` says how finely round things are divided. */
-function drone(o: Geo, part: number, k: number, cut: (n: number) => number) {
+function* drone(o: Geo, part: number, k: number, cut: (n: number) => number) {
   const at = (x: number, y: number, z: number) => (p: V3): V3 => [p[0] + x * k, p[1] + y * k, p[2] + z * k];
   o.sq([0.17 * k, 0.045 * k, 0.1 * k], 3.6, 3.4, part, M.mech, (p) => p, cut(16), cut(32));
   o.sq([0.1 * k, 0.02 * k, 0.066 * k], 5, 4, part, M.pale, at(-0.02, 0.052, 0), cut(10), cut(28));
   o.sq([0.034 * k, 0.034 * k, 0.034 * k], 2, 2, part, M.pale, at(0.165, -0.012, 0), cut(8), cut(18));
-  for (const sx of [-1, 1])
+  for (const sx of [-1, 1]) {
+    yield;
     for (const sz of [-1, 1]) {
       const [x, y, z] = [ARM[0] * sx * k, ARM[1] * k, ARM[2] * sz * k];
       o.tube([[0.11 * sx * k, 0, 0.06 * sz * k], [x * 0.7, y * 0.3, z * 0.7], [x, y * 0.35, z]], (t) => (0.021 - 0.005 * t) * k, part, M.mech, cut(12));
@@ -282,6 +282,7 @@ function drone(o: Geo, part: number, k: number, cut: (n: number) => number) {
       o.lathe([[-0.02 * k, 0], [-0.02 * k, 0.026 * k, 1], [-0.012 * k, 0.036 * k, 1], [0.028 * k, 0.036 * k, 1], [0.034 * k, 0.03 * k, 1], [0.034 * k, 0]], up, part, M.mech, cut(20));
       o.lathe([[0.034 * k, 0.02 * k], [0.05 * k, 0.018 * k, 1], [0.058 * k, 0.01 * k], [0.06 * k, 0]], up, part, M.pale, cut(14));
     }
+  }
 }
 
 /**
@@ -291,24 +292,28 @@ function drone(o: Geo, part: number, k: number, cut: (n: number) => number) {
  * as we stand before it, less for the one we see far away, which goes without
  * the bolts too small to see.
  */
-function model(g: Gfx, fine: number) {
+function* model(g: Gfx, fine: number) {
   const o = new Geo();
   const xAxis = m4.Y(Math.PI / 2);
   const cut = (n: number) => Math.max(6, Math.round(n * fine));
   // One unit of string, up from the origin. Its ends are open: both lie against something.
   const cable = (r: number, part: number) => o.lathe([[0, r], [1, r]], m4.X(-Math.PI / 2), part, M.ink, 6);
-  drone(o, B.quad, QUAD, (n) => cut(n * 0.7));
+  yield* drone(o, B.quad, QUAD, (n) => cut(n * 0.7));
   for (let i = 0; i < 2; i++) cable(0.0042, B.sling + i);
   const little = o.i.length;
+  yield;
   // Nose cone with its mooring spindle, and the cap at the stern.
   o.lathe([[0.925, girth(0.925) - 0.003, 1], [0.925, girth(0.925) + 0.006, 1], [0.944, girth(0.944) + 0.007, 1], [0.944, girth(0.944) - 0.003, 1]], xAxis, B.nose, M.lip, cut(48));
   o.lathe([...[0.94, 0.952, 0.964, 0.975, 0.985, 0.993, 0.9985].map((x) => [x, girth(x) + 0.001] as const), [1.002, 0]], xAxis, B.nose, M.mech, cut(48));
   o.lathe([[0.98, 0.03, 1], [1.02, 0.026, 1], [1.024, 0.016, 1], [1.055, 0.014, 1], [1.057, 0.022, 1], [1.07, 0.022, 1], [1.075, 0]], xAxis, B.nose, M.pale, cut(16));
   o.lathe([[-1.045, 0], [-1.04, 0.012], [-1.02, 0.03], [-0.985, 0.05], [-0.93, girth(-0.93) + 0.006, 1], [-0.92, girth(-0.92) - 0.004]], xAxis, B.tail, M.mech, cut(32));
+  yield;
   // Fins: the big one carries the fan.
   vane(o, soft([[-0.3, 0.14], [-0.58, 0.6], [-0.96, 0.62], [-1, 0.02]], 0.08), [FAN[0], FAN[1]], FAN_R * 1.16, [0.036, 0.012], m4.id(), B.tail, cut(96));
+  yield;
   vane(o, soft([[-0.4, -0.13], [-0.66, -0.5], [-0.93, -0.52], [-1, -0.03]], 0.06), [-0.78, -0.3], 0, [0.02, 0.011], m4.id(), B.tail, cut(96));
   for (const s of [-1, 1]) vane(o, soft([[-0.36, 0.12 * s], [-0.7, 0.44 * s], [-0.96, 0.46 * s], [-1, 0.03 * s]], 0.06), [-0.8, 0.26 * s], 0, [0.02, 0.011], m4.X(-Math.PI / 2), B.tail, cut(96));
+  yield;
   // The duct: a round lip that runs on into the barrel.
   o.lathe([[0.02, FAN_R * 1.27, 1], [0.05, FAN_R * 1.25, 1], [0.062, FAN_R * 1.18], [0.062, FAN_R * 1.1], [0.054, FAN_R * 1.03], [0.04, FAN_R * 1.01, 1], [0, FAN_R]], m4.T(...FAN), B.tail, M.lip, cut(72));
   for (let i = 0; i < 20 && fine === 1; i++) {
@@ -316,7 +321,9 @@ function model(g: Gfx, fine: number) {
     o.lathe([[0, 0.0046, 1], [0.0035, 0.0038, 1], [0.0035, 0]], m4.T(FAN[0] + FAN_R * 1.14 * Math.cos(a), FAN[1] + FAN_R * 1.14 * Math.sin(a), 0.061), B.tail, M.mech, 10);
   }
   // The drone under the ship, and its sheaves.
-  drone(o, B.frame, 1, cut);
+  yield;
+  yield* drone(o, B.frame, 1, cut);
+  yield;
   for (let i = 0; i < 2; i++) {
     // The strap runs down in front, over rope and wheel, to the axle. A bare wheel would look like an eye.
     slab(o, [sheaveX(i) - FRAME[0], (SHEAVE_Y - FRAME[1]) / 2, 0.031], [0.0125, (FRAME[1] - SHEAVE_Y) / 2, 0.004], B.frame, M.ink, 1);
@@ -326,6 +333,7 @@ function model(g: Gfx, fine: number) {
   }
   for (let i = 0; i < 8; i++) cable(0.0055, B.cable + i);
   const still = o.i.length;
+  yield;
   // Its blades grow from the rim and leave the middle open: that is the way through.
   for (let i = 0; i < BLADES; i++) {
     const n = cut(10);
@@ -341,7 +349,20 @@ function model(g: Gfx, fine: number) {
   }
   const solid = o.i.length;
   o.lathe(Array.from({ length: 21 }, (_, i) => -Math.cos((Math.PI * i) / 20)).map((x) => [x, girth(x) * 0.985] as const), xAxis, B.hull, M.cloth, cut(28));
+  yield;
   return { mesh: o.mesh(g), little, still, solid };
+}
+
+/** The crates, and before them their outlines. */
+function* freight(g: Gfx) {
+  const o = new Geo();
+  for (let i = 0; i <= CRATES; i++) husk(o, i);
+  for (let i = 0; i <= CRATES; i++) {
+    if (i % 5 === 0) yield;
+    crate(o, i, i < CRATES);
+  }
+  yield;
+  return o.mesh(g);
 }
 
 /** The skin, `nu` steps long and `nv` round. Each vertex only says where on it it is (share of the length, share of a turn, length of the profile): the shader puts it in space, taut or not. */
@@ -409,26 +430,23 @@ void main(){bool end=aR.y>.5;vec3 t=unit(end?aP3-aP1:aP2-aP0);vec4 U=end?aU1:aU0
  vec3 u=unit(U.xyz-t*dot(U.xyz,t)),s=cross(t,u);float a=aR.x*${TAU.toFixed(6)},c=sin(a),d=-cos(a),w=W.x*clamp((uTip.x-W.w)*uTip.y,1e-3,1.);
  vP=(end?aP2:aP1)+w*(s*c+u*d*W.y);vN=unit(s*c*W.y+u*d);vH=vec3((U.w+aR.x)*3.,W.z,aR.x);gl_Position=uVP*vec4(vP,1.);}`;
 
-type Ship = ReturnType<typeof model> & { skin: Mesh };
+type Ship = { mesh: Mesh; little: number; still: number; solid: number; skin: Mesh };
 
 /** Half a blimp and half a drone carry nineteen crates on one rope. Beside them a drone of the same make struggles with one. */
 export class Airship extends World {
-  readonly id = "hoverloon";
   /** What we stand before, and the same in fewer pieces for as long as we see it through a small window: it is dear, and there it would be drawn as finely as here. */
-  private ship: Ship;
-  private toy: Ship;
-  private crates: Mesh;
-  private husks: number;
+  private ship!: Ship;
+  private toy!: Ship;
+  private crates!: Mesh;
+  /** So many indices of it are outlines: two triangles for each of the six sides. */
+  private husks = (CRATES + 1) * 36;
   private skinP: Prog;
   private ropeP: Prog;
-  /** The same rope, for its shadow. */
-  private shadeP: Prog;
   /** Its points as they are now, its numbers that stay, and two ways to go through them: all of it, and the part that throws a shadow. */
   private ropeB: { now: WebGLBuffer; fixed: WebGLBuffer };
   private whole: WebGLVertexArrayObject;
   private part: WebGLVertexArrayObject;
-  private discP: Prog;
-  private cloudP: Prog;
+  private airP: Prog;
   private mats: Packed;
   private key: V3 = v3.norm([-0.5, 0.68, 0.62]);
 
@@ -471,13 +489,6 @@ export class Airship extends World {
     super(g, k);
     this.pan = [0.03, 0.55];
     ({ whole: this.whole, part: this.part, ropeB: this.ropeB } = this.spool());
-    this.ship = { ...model(g, 1), skin: cloth(g, 56, 96) };
-    this.toy = { ...model(g, 0.5), skin: cloth(g, 24, 40) };
-    const c = new Geo();
-    for (let i = 0; i <= CRATES; i++) husk(c, i);
-    this.husks = c.i.length;
-    for (let i = 0; i <= CRATES; i++) crate(c, i, i < CRATES);
-    this.crates = c.mesh(g);
     const wood = { ...MAT.pale, from: -0.35, full: 0.45, rim: 0, cast: 0 };
     this.mats = k.pack([
       { ...MAT.pale, from: -0.1, full: 0.72, rim: 0, pitch: 1.5 },
@@ -492,11 +503,14 @@ export class Airship extends World {
 
     this.skinP = g.program(
       `layout(location=0) in vec3 aU;uniform mat4 uB,uVP,uL;uniform vec3 uEye;uniform float uSlack,uGrow,uPx;out vec3 vP,vN,vT,vD,vU;out vec4 vS;
-${GIRTH}${LIMP}
-vec3 skin(float u,float a){float r=girth(u),l=.5-.5*cos(a);
- r*=1.+uSlack*(l*(.07*sin(a*8.+u*9.)+.06*sin(u*38.+a*2.))+.05*sin(u*17.));return limp(vec3(2.*u-1.,r*cos(a),r*sin(a)),uSlack);}
-void main(){float u=aU.x,a=aU.y*${TAU.toFixed(6)},e=.0015;vec3 p=skin(u,a),du=skin(u+e,a)-skin(u-e,a),da=skin(u,a+.02)-skin(u,a-.02);
- mat3 r=mat3(uB);vN=r*normalize(cross(da,du));vT=r*normalize(da);vD=r*normalize(du);vec4 q=uB*vec4(p,1.);vP=q.xyz;vS=uL*q;vU=aU;gl_Position=uVP*q;
+${GIRTH}
+void main(){
+ // Its radius r is girth g times wrinkles f times what is left where the belly falls in, k. And how each of them changes along the ship and round it: from that comes which way the skin faces.
+ float u=aU.x,a=aU.y*${TAU.toFixed(6)},c=cos(a),s=sin(a),l=.5-.5*c,m=a*8.+u*9.,n=u*38.+a*2.,w=.07*sin(m)+.06*sin(n),g=girth(u),x=2.*u-1.;
+ float f=1.+uSlack*(l*w+.05*sin(u*17.)),k=1.-uSlack*(.35+.6*l*l),r=g*f*k;
+ float ru=g*k*(f*(.74/u-.5/(1.-u))+uSlack*(l*(.63*cos(m)+2.28*cos(n))+.85*cos(u*17.))),ra=g*uSlack*(k*(.5*s*w+l*(.56*cos(m)+.12*cos(n)))-f*.6*l*s);
+ vec3 p=vec3(x,r*c-uSlack*${HANG}*x*x,r*s),du=vec3(2.,ru*c-uSlack*${4 * HANG}*x,ru*s),da=vec3(0.,ra*c-r*s,ra*s+r*c);
+ mat3 b=mat3(uB);vN=b*normalize(cross(da,du));vT=b*normalize(da);vD=b*normalize(du);vec4 q=uB*vec4(p,1.);vP=q.xyz;vS=uL*q;vU=aU;gl_Position=uVP*q;
  if(uGrow>0.){q.xyz+=vN*uGrow*distance(uEye,q.xyz)/uPx;vec4 g=uVP*q;g.z=gl_Position.z/gl_Position.w*g.w;gl_Position=g;}}`,
       ENG +
         SHADOW +
@@ -528,7 +542,6 @@ void main(){if(uGrow>0.){o=vec4(uInk,1.);return;}
     );
 
     // The rope: three strands laid round each other. vH: turns of the strands, how far it is lit whatever its angle, share of a turn round it.
-    this.shadeP = g.program(ROPE_VS, `out vec4 o;void main(){o=vec4(1.);}`);
     this.ropeP = g.program(
       ROPE_VS,
       ENG +
@@ -544,22 +557,21 @@ void main(){vec3 N=normalize(vN),E=normalize(uEye-vP);float e=dot(N,E);if(e<0.)N
  o=vec4(mix(uInk,uCol,c),1.);}`,
     );
 
-    // A turning rotor: each of its two blades leaves a wake that is broad behind it and runs out to a point along the rim.
-    this.discP = g.program(
-      `layout(location=0) in vec2 aP;uniform mat4 uM;out vec2 vP;void main(){vP=aP;gl_Position=uM*vec4(aP,0.,1.);}`,
-      `in vec2 vP;out vec4 o;uniform vec3 uInk;uniform float uA,uF;
-void main(){float r=length(vP),w=fwidth(r),a=(uA-atan(vP.y,vP.x))/3.14159265,q=fract(a),v=max(w*.33,1e-4)/max(r,.05);
- float wake=clamp((r-mix(.1,1.,pow(min(q/uF,1.),.55)))/w+.5,0.,1.)*clamp(q/v,0.,1.);
- float ring=clamp((r-1.+max(.03,1.4*w))/w,0.,1.);
- float c=max(wake,ring)*clamp((1.-r)/w+.5,0.,1.);if(c<.01)discard;o=vec4(uInk,c);}`,
-    );
-
-    // A cloud, all in level lines: thin on the lit heads, running together in a black belly, and no outline.
-    this.cloudP = g.program(
-      `layout(location=0) in vec2 aP;uniform mat4 uM;out vec2 vP;void main(){vP=vec2(aP.x*1.5,aP.y*.45+.35);gl_Position=uM*vec4(vP,0.,1.);}`,
+    // What turns in the air and what floats in it.
+    this.airP = g.program(
+      `layout(location=0) in vec2 aP;uniform mat4 uM;uniform vec4 uQ;out vec2 vP;void main(){vP=aP*uQ.xy+uQ.zw;gl_Position=uM*vec4(vP,0.,1.);}`,
       ENG +
-        `in vec2 vP;out vec4 o;uniform vec3 uH[5],uInk,uCream;uniform float uP;
-void main(){float f=fwidth(vP.y),t=0.,body=0.;
+        `in vec2 vP;out vec4 o;uniform vec3 uH[5],uInk,uCream;uniform float uP,uA,uF;
+void main(){
+ if(uF>0.){
+  // A turning rotor: each of its two blades leaves a wake that is broad behind it and runs out to a point along the rim.
+  float r=length(vP),w=fwidth(r),a=(uA-atan(vP.y,vP.x))/3.14159265,q=fract(a),v=max(w*.33,1e-4)/max(r,.05);
+  float wake=clamp((r-mix(.1,1.,pow(min(q/uF,1.),.55)))/w+.5,0.,1.)*clamp(q/v,0.,1.);
+  float ring=clamp((r-1.+max(.03,1.4*w))/w,0.,1.);
+  float c=max(wake,ring)*clamp((1.-r)/w+.5,0.,1.);if(c<.01)discard;o=vec4(uInk,c);return;
+ }
+ // A cloud, all in level lines: thin on the lit heads, running together in a black belly, and no outline.
+ float f=fwidth(vP.y),t=0.,body=0.;
  for(int i=0;i<5;i++){vec2 q=(vP-uH[i].xy)/uH[i].z;float s=1.-dot(q,q),cover=clamp(s/fwidth(s)+.5,0.,1.);s=max(s,0.);
   // Lit as one body more than as heads, or it is a heap of stones.
   vec3 N=normalize(mix(vec3(q,sqrt(s)),vec3(vP.x*.8,vP.y*1.6-.4,.6),.6));
@@ -615,11 +627,16 @@ void main(){float f=fwidth(vP.y),t=0.,body=0.;
   /** Draw that many steps of the rope. */
   private wind(va: WebGLVertexArrayObject, steps: number) {
     const { gl } = this.g;
+    if (!this.g.may()) return;
     gl.bindVertexArray(va);
     gl.drawElementsInstanced(gl.TRIANGLES, AROUND * 6, gl.UNSIGNED_SHORT, 0, steps);
   }
 
-  layout(env: Env) {
+  *layout(env: Env) {
+    this.ship ??= { ...(yield* model(this.g, 1)), skin: cloth(this.g, 56, 96) };
+    this.toy ??= { ...(yield* model(this.g, 0.5)), skin: cloth(this.g, 24, 40) };
+    this.crates ??= yield* freight(this.g);
+    yield;
     const { W, H, phone, free, words, ask } = env;
     const top = phone ? free.y0 + 4 : 76;
     let low = phone ? free.y1 : H - 34;
@@ -642,7 +659,8 @@ void main(){float f=fwidth(vP.y),t=0.,body=0.;
     const at: V2 = [phone ? W / 2 + px * 0.03 : over ? Math.min(W * 0.55, W * 0.966 - px * 1.095) : Math.min(mix(mid, W * 0.966 - px * 1.095, 0.5), ask.x0 - 18 - px * 0.64), top + px * (above + Math.min(0.3, spare * 0.25))];
     // Never so close that a big screen would bend the ship.
     const f = Math.max(phone ? 720 : 1050, px * (phone ? 4 : 2.7));
-    this.rest(env, { focus: [0, 0, 0], at, px, yaw: VIEW[0], pitch: VIEW[1], f });
+    this.rest(env, { focus: [0, 0, 0], at, px, yaw: VIEW[0], pitch: VIEW[1], f, win: phone ? undefined : Math.max(H * 0.36, px * 1.2) / px });
+    if (!phone) this.centre([0, 0, 0], 0.04, 0.28);
     this.hole = FAN_R;
     // The little one flies behind the tail where there is room. On a phone it flies beside the crates, low enough for its rotors to stay clear of the rope however both swing.
     this.quadAt = phone ? this.seen(W * 0.872, at[1] + px * (0.8 + (ROW_Y - this.rowY) / 2)) : this.seen(mix(words.x0 + px * 0.26, at[0] - px * 1.4, 0.8), at[1] + px * 0.09);
@@ -653,7 +671,8 @@ void main(){float f=fwidth(vP.y),t=0.,body=0.;
     this.blow = phone && spare < 0.5 ? () => [] : (t) => CLOUDS.map((_, i) => ({ m: this.billow(W + 1.6 * size - ((t * size * 0.13 + (0.72 + i * 0.5) * way) % way), y - i * size * 0.16, 2, size * (1 - 0.18 * i)), shape: i }));
     this.past = PAST.map(([x, y, k, size, shape]) => ({ m: this.billow(W * (0.5 + x), y < 0 ? y * H : H + y * H, k, size * Math.min(W, H)), shape }));
     this.load = carry(STRINGS.map((_, c) => SHEAVE_Y - this.crateY(c, 0)));
-    this.lace(env);
+    yield;
+    yield* this.lace(env);
   }
 
   /** Where to put a cloud whose foot is at (x, y) on the screen, one unit of it px pixels wide. */
@@ -668,7 +687,7 @@ void main(){float f=fwidth(vP.y),t=0.,body=0.;
   }
 
   /** Lay the rope: in from the left, up and down through the strings of crates, up to the flank, aft along it, and round into the fan. */
-  private lace(env: Env) {
+  private *lace(env: Env) {
     const { W, H, phone, words, lines } = env;
     const F: V3 = [0, 0, 1];
     const K: Hitch[] = [];
@@ -772,12 +791,13 @@ void main(){float f=fwidth(vP.y),t=0.,body=0.;
     // It throws a shadow only on the flank: what hangs would darken itself.
     const [on, off] = [flank - 1, fin].map((h) => Math.round(point(h)));
     this.cast = off - on;
+    yield;
 
     const n = POINTS;
     const T = TONES.length;
     const r: Rope = (this.rope = { at: new Float32Array(n * 3), up: new Float32Array(n * 3), w: new Float32Array(n), round: new Float32Array(n), tie: new Float32Array(n * 3), swing: new Float32Array(n * T * 2), deep: new Float32Array(n) });
     let i = 0;
-    for (let q = 0; q < n; q++) {
+    const lay = (q: number) => {
       const s = q * step;
       while (i < cost.length - 2 && cost[i + 1] < s) i++;
       const k = clamp((s - cost[i]) / (cost[i + 1] - cost[i] || 1));
@@ -788,42 +808,54 @@ void main(){float f=fwidth(vP.y),t=0.,body=0.;
       r.round[q] = p[7];
       r.tie.set(p.slice(8, 11).map((a) => clamp(a)), q * 3);
       const down = SHEAVE_Y - p[1];
-      if (down <= 0 || p[8] <= 0) continue;
+      if (down <= 0 || p[8] <= 0) return;
       // It swings like the strings on both sides of it do at this depth. Below its last crate a string goes on the way that one points. All strings are one rope and pull on each other a little, or crates would touch on a tall phone, where they hang longest.
       r.deep[q] = 0.5 / Math.max(0.12, down);
       const x = clamp((p[0] + TRAIL * down - stringX(0)) / DX, 0, LAST);
       const side = Math.min(LAST - 1, Math.floor(x));
-      const of = (c: number, rows: V2[], im: number) => {
+      const beside = ss(0.15, 0.85, x - side);
+      // Between which crates of each string that is, and how far from the one to the other. The same for every tone.
+      const place = STRINGS.map((crates, c): V2 => {
         const top = SHEAVE_Y - this.crateY(c, 0);
-        const j = Math.min(down < top ? down / top : 1 + (down - top) / DY, rows.length - 0.5);
-        const a = Math.min(rows.length - 2, Math.floor(j));
-        return mix(rows[a][im], rows[a + 1][im], j - a);
-      };
-      this.load.strings.forEach((S, f) => {
-        for (const im of [0, 1]) {
-          const own = mix(of(side, S[side], im), of(side + 1, S[side + 1], im), ss(0.15, 0.85, x - side));
-          const all = S.reduce((a, rows, c) => a + of(c, rows, im), 0) / S.length;
-          r.swing[(q * T + f) * 2 + im] = mix(own, all, 0.35) * clamp(p[8]);
-        }
+        const j = Math.min(down < top ? down / top : 1 + (down - top) / DY, crates + 0.5);
+        const a = Math.min(crates - 1, Math.floor(j));
+        return [a, j - a];
       });
+      const of = (rows: V2[], [a, k]: V2, im: number) => mix(rows[a][im], rows[a + 1][im], k);
+      for (let f = 0; f < T; f++) {
+        const S = this.load.strings[f];
+        for (let im = 0; im < 2; im++) {
+          const own = mix(of(S[side], place[side], im), of(S[side + 1], place[side + 1], im), beside);
+          let all = 0;
+          for (let c = 0; c < S.length; c++) all += of(S[c], place[c], im);
+          r.swing[(q * T + f) * 2 + im] = mix(own, all / S.length, 0.35) * clamp(p[8]);
+        }
+      }
+    };
+    for (let q = 0; q < n; q++) {
+      if (q % 60 === 0) yield;
+      lay(q);
     }
+    yield;
 
     // What stays of every point: its front and the turns of the lay, then half width, roundness, light and number. The strands are laid evenly as we see them, and against a rope that does not turn, or they would crowd wherever it comes at us or its front swings round.
     const fixed = new Float32Array(n * 8);
     const get = (a: Float32Array, q: number): V3 => [a[q * 3], a[q * 3 + 1], a[q * 3 + 2]];
     const eye = m4.pt(this.Si, this.X);
-    let lay = 0;
+    let turns = 0;
     let was: V3 = get(r.up, 0);
-    for (let q = 0; q < n; q++) {
+    const fix = (q: number) => {
       const dir = v3.norm(v3.sub(get(r.at, Math.min(n - 1, q + 1)), get(r.at, Math.max(0, q - 1))));
       const square = (u: V3) => v3.norm(v3.sub(u, v3.mul(dir, v3.dot(u, dir))));
       const [u, old] = [square(get(r.up, q)), square(was)];
       const go = v3.sub(get(r.at, q), get(r.at, Math.max(0, q - 1)));
       const across = v3.len(v3.cross(go, v3.norm(v3.sub(get(r.at, q), eye))));
-      if (q) lay += across / (r.w[q] * 11) - Math.atan2(v3.dot(v3.cross(old, u), dir), v3.dot(old, u)) / TAU;
+      if (q) turns += across / (r.w[q] * 11) - Math.atan2(v3.dot(v3.cross(old, u), dir), v3.dot(old, u)) / TAU;
       was = u;
-      fixed.set([...get(r.up, q), lay, r.w[q], r.round[q], 0.9 * (1 - ss(0, 1, r.tie[q * 3] + r.tie[q * 3 + 1] + r.tie[q * 3 + 2])), q], q * 8);
-    }
+      fixed.set([...get(r.up, q), turns, r.w[q], r.round[q], 0.9 * (1 - ss(0, 1, r.tie[q * 3] + r.tie[q * 3 + 1] + r.tie[q * 3 + 2])), q], q * 8);
+    };
+    for (let q = 0; q < n; q++) fix(q);
+    yield;
     const { gl } = this.g;
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.ropeB.fixed);
@@ -861,7 +893,7 @@ void main(){float f=fwidth(vP.y),t=0.,body=0.;
 
   /** Put every part of the ship where it is at time t. */
   private pose(t: number) {
-    const { slack, calm, leave, arrive } = this;
+    const { slack, calm, leave, arrive, ajar } = this;
     const surge = this.feel(this.load.slide);
     // Loaded, it sinks; swollen, it lifts them all.
     const lift = -0.1 * ss(0.5, 0.62, arrive) * (1 - ss(0.76, 0.96, arrive));
@@ -883,9 +915,9 @@ void main(){float f=fwidth(vP.y),t=0.,body=0.;
     o[B.tail] = this.tail = end(-0.7);
     o[B.frame] = F;
     for (let i = 0; i < 2; i++) o[B.sheave + i] = m4.mul(F, m4.T(sheaveX(i) - FRAME[0], SHEAVE_Y - FRAME[1], 0));
-    // The blades slow down, turn their edges to us and draw back into the rim: we fall between them.
-    const thin = ss(0.05, 0.3, leave);
-    const back = ss(0.2, 0.34, leave);
+    // The blades slow down, turn their edges to us and draw back into the rim: we fall between them. They do the same for somebody who wants to see what is behind them.
+    const thin = Math.max(ss(0.05, 0.3, leave), ss(0, 0.7, ajar));
+    const back = Math.max(ss(0.2, 0.34, leave), ss(0.25, 0.97, ajar));
     for (let i = 0; i < BLADES; i++)
       o[B.blade + i] = m4.all(this.tail, m4.T(FAN[0], FAN[1], 0.028), m4.Z(this.turn + leave * 5 + (i / BLADES) * TAU), m4.T(FAN_R, 0, 0), m4.S(1 - back, 1 - back ** 4, 1 - back ** 4), m4.X(mix(0.6, 1.45, thin)), m4.T(-FAN_R, 0, 0));
     // Cables, from the corners of the drone to the envelope.
@@ -986,7 +1018,7 @@ void main(){float f=fwidth(vP.y),t=0.,body=0.;
     // The little one throws none: it would fall on the tail, and read as a stain.
     const { mesh, little } = this.arrive < 0.1 ? this.toy : this.ship;
     this.k.shade(s, [{ m: mesh, bones: this.bones, first: little, count: mesh.n - little }], this.key, v3.mix([0, -0.42, 0], m4.pt(this.tail, FAN), near), 1.5 * 0.24 ** near);
-    this.g.use(this.shadeP, { uVP: s.L, uTip: this.tip });
+    this.g.use(this.ropeP, { uVP: s.L, uTip: this.tip });
     this.wind(this.part, this.cast);
   }
 
@@ -1002,7 +1034,7 @@ void main(){float f=fwidth(vP.y),t=0.,body=0.;
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
     for (const { m, shape } of clouds) {
-      g.use(this.cloudP, { uM: m4.mul(vp, m), uH: CLOUDS[shape].flat(), uInk: INK, uCream: CREAM, uP: g.pitch(5) });
+      g.use(this.airP, { uM: m4.mul(vp, m), uQ: [1.5, 0.45, 0, 0.35], uF: 0, uH: CLOUDS[shape].flat(), uInk: INK, uCream: CREAM, uP: g.pitch(5) });
       g.draw(g.quad);
     }
     gl.depthMask(true);
@@ -1043,18 +1075,19 @@ void main(){float f=fwidth(vP.y),t=0.,body=0.;
       gl.disable(gl.CULL_FACE);
     }
     k.solid(this.crates, { ...load, first: husks, count: this.crates.n - husks });
-    g.use(this.ropeP, { uVP: s.vp, uEye: s.eye, uKey: this.key, uTip: this.tip, uInk: INK, uCol: this.lineIn, uP: o.pitch, uW: (g.phone ? 1 : 1.4) * g.dpr });
+    g.use(this.ropeP, { uVP: s.vp, uEye: s.eye, uKey: this.key, uTip: this.tip, uInk: INK, uCol: this.lineIn === INK ? CREAM : this.lineIn, uP: o.pitch, uW: (g.phone ? 1 : 1.4) * g.dpr });
     this.wind(this.whole, POINTS - 1);
     // The rotors are only lines, so what is behind them shows.
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
     for (const d of this.discs) {
-      g.use(this.discP, { uM: m4.mul(s.vp, d.m), uInk: INK, uA: d.a, uF: d.wake });
+      g.use(this.airP, { uM: m4.mul(s.vp, d.m), uQ: [1, 1, 0, 0], uF: d.wake, uA: d.a, uInk: INK });
       g.draw(g.quad);
     }
     gl.depthMask(true);
     gl.disable(gl.BLEND);
-    if (!this.leave) this.drift(s.vp, this.past);
+    // Those between us and it as we come. Turned back halfway, we still have them before us.
+    if (!this.leave || this.arrive < 1) this.drift(s.vp, this.past);
   }
 }

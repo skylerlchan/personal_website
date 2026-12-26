@@ -50,7 +50,7 @@ export type Piece = { kind: "text" | "link"; value: string; href?: string };
 
 export function linkify(text: string): Piece[] {
   const out: Piece[] = [];
-  const re = /(https?:\/\/[^\s<>()]+[^\s<>().,;:!?]|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|\b(?:github|linkedin|x)\.com\/[^\s<>()]*[^\s<>().,;:!?]|\bexahuman\.io\b)/gi;
+  const re = /(https?:\/\/[^\s<>()]+[^\s<>().,;:!?]|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|\b(?:github|linkedin|x)\.com\/[^\s<>()]*[^\s<>().,;:!?]|\bcal\.com\/skyler\b|\bexahuman\.io\b|\bgulpy\.ai\b)/gi;
   let last = 0;
   for (const m of text.matchAll(re)) {
     const at = m.index ?? 0;
