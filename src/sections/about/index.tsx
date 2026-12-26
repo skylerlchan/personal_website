@@ -4,7 +4,7 @@ import ScrollFill from "@/components/primitives/ScrollFill";
 export const meta = { id: "about", label: "About" };
 
 const FACTS = [
-  { label: "Currently", value: "Founding Engineer, Multiplier (YC P26)" },
+  { label: "Currently", value: "Member of Technical Staff, Multiplier (YC P26)" },
   { label: "Studying", value: "Princeton University" },
   { label: "Researching", value: "Climate, robotics, LLMs" },
   { label: "Based in", value: "Princeton, NJ" },

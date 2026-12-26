@@ -35,7 +35,7 @@ const ENTRIES: Entry[] = [
     key: "Now",
     short: "Multiplier",
     line: "Agents for asset managers, running inside their own cloud.",
-    meta: "Multiplier — founding engineer · YC P26",
+    meta: "Multiplier — member of technical staff · YC P26",
     href: MULTIPLIER_URL || undefined,
   },
   {

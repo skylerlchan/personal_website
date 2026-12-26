@@ -14,7 +14,7 @@ export const WORK: WorkItem[] = [
   {
     slug: "multiplier",
     company: "Multiplier",
-    role: "Founding Engineer",
+    role: "Member of Technical Staff",
     period: "2026 — Present",
     blurb:
       "YC P26. Multiplier is AI for asset managers — frontier agents that research across names, plug into the stack a firm already runs on (Bloomberg, FactSet, Aladdin), and learn how that firm actually makes decisions. It ships as a desktop app with packaged agent abilities, running on the client's own cloud. I build the agent runtime, the abilities system and the LLM infrastructure under it.",

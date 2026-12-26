@@ -44,7 +44,7 @@ const PAGE = [
     chapter: "Work",
     short: "Multiplier",
     title: "Multiplier",
-    text: `I was a founding engineer at a Y${_}Combinator startup. AI for hedge fund analysts, from zero to $208K${_}ARR.`,
+    text: `I was a member of technical staff at a Y${_}Combinator startup. AI for hedge fund analysts, from zero to $208K${_}ARR.`,
     entry: "multiplier",
   },
   {

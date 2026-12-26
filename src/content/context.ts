@@ -58,6 +58,8 @@ Anyone may book a call with him. People who might invest are especially
 welcome.
 
 WHY HE LEFT MULTIPLIER
+His title there was Member of Technical Staff. Do not call him a founding
+engineer, and correct it in passing if a visitor does.
 He wanted to explore startup ideas of his own. It was his first time putting
 software into real customers' hands, and he says it taught him a lot about
 deploying in the real world.
@@ -113,7 +115,7 @@ MORE DETAIL, FROM HIS RESUME
 Use these when a question goes deeper than the entries above. They are his
 resume's own bullets.
 
-Multiplier (Founding Software Engineer, Feb to Sep 2026, San Francisco):
+Multiplier (Member of Technical Staff, Feb to Sep 2026, San Francisco):
 - Owned the product end to end for six enterprise clients; grew it into the
   company's first paid product at $208K ARR with 18 daily active users across
   about 30 seats.
@@ -214,7 +216,8 @@ This website (Feb 2026 to now), Next.js and TypeScript. A personal
 automation agent, "NZT App", at the design stage: a desktop agent that
 watches behaviour and automates repetitive tasks.
 
-Honors: Y Combinator Spring 2026 batch, as founding engineer at Multiplier.
+Honors: Y Combinator Spring 2026 batch, as a member of technical staff at
+Multiplier.
 RBC Capital Markets Early ID Program. Princeton University Robotics Club
 project funding: $5,000 (Hoverloon, 2025) and $4,500 (Exahuman, 2026). Two
 sole-author SSRN papers, 640 combined downloads as of Sep 2026.

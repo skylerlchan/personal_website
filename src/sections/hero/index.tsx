@@ -8,7 +8,7 @@ import { SITE_CONFIG } from "@/lib/constants";
 export const meta = { id: "hero", label: "Intro" };
 
 const INDEX = [
-  { k: "NOW", v: "Founding engineer, Multiplier", href: "#work" },
+  { k: "NOW", v: "Member of technical staff, Multiplier", href: "#work" },
   { k: "BEFORE", v: "Princeton HMEI — climate", href: "#work" },
   { k: "BUILDING", v: "Robotics, LLM infrastructure", href: "#projects" },
 ];

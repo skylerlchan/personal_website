@@ -62,7 +62,7 @@ export const ENTRIES = known([
   {
     id: "multiplier",
     place: "Multiplier",
-    role: "Founding software engineer",
+    role: "Member of technical staff",
     match: ["Multiplier", "YC startup", "Y Combinator"],
     claim: "AI harnesses for hedge-fund analysts",
     group: "work",

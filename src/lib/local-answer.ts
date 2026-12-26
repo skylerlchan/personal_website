@@ -29,7 +29,7 @@ const norm = (s: string) =>
 
 /** Words that should pull up an entry even when its name is never typed. */
 const TOPIC: Record<string, string[]> = {
-  multiplier: ["hedge fund", "hedge funds", "yc", "y combinator", "startup", "agent", "agents", "arr", "revenue", "founding", "vs code fork", "enterprise", "founding engineer"],
+  multiplier: ["hedge fund", "hedge funds", "yc", "y combinator", "startup", "agent", "agents", "arr", "revenue", "founding", "vs code fork", "enterprise", "founding engineer", "technical staff"],
   exahuman: ["robot", "robots", "robotics", "teleop", "teleoperation", "robot arm", "mujoco", "actuator", "actuators", "humanoid", "exoskeleton", "exoskeletons", "glove", "touch", "haptics", "teleoperation lab"],
   gulpy: ["game", "games", "game studio", "gaming", "singularity", "software factory", "roblox"],
   carry: ["trade", "trading", "quant", "crypto", "bitcoin", "btc", "funding", "sharpe", "backtest", "backtesting", "arbitrage", "delta neutral", "paragon", "finance", "hedge", "strategy", "paper", "ssrn"],
@@ -117,7 +117,7 @@ export function localAnswer(question: string): string | null {
   if (hit(q, "hire", "hiring", "recruit", "what does he do", "what can he do", "role", "fit", "why him", "what should i")) {
     return para(
       "Hire him to build the thing nobody has built yet, then measure whether it worked. That is the pattern in everything here.",
-      "He was the founding engineer at Multiplier, a Y Combinator startup: an AI harness for hedge-fund analysts, a VS Code fork with agents inside it, which he owned end to end for six firms and took to $208K ARR. He co-founded Exahuman, which lets a person drive a robot and feel what it touches. And he wrote a quant paper on a delta-neutral BTC funding carry, Sharpe 6.1 over three years of tick data.",
+      "He was a member of technical staff at Multiplier, a Y Combinator startup: an AI harness for hedge-fund analysts, a VS Code fork with agents inside it, which he owned end to end for six firms and took to $208K ARR. He co-founded Exahuman, which lets a person drive a robot and feel what it touches. And he wrote a quant paper on a delta-neutral BTC funding carry, Sharpe 6.1 over three years of tick data.",
       "So: an engineer who ships products with real users, comfortable across software, hardware and quant research, and honest about what the numbers say. Princeton ORFE, class of 2028. Email him at skylerlchan@gmail.com.",
     );
   }
@@ -145,7 +145,7 @@ export function localAnswer(question: string): string | null {
   if (!named && hit(q, "who is", "who are", "about him", "about you", "tell me about", "background", "introduce", "summary", "overview", "yourself")) {
     return para(
       "Skyler Chan, Princeton 2028, operations research and financial engineering with a computer science minor.",
-      "He loves building. Former founding engineer at Multiplier, a Y Combinator startup selling AI agents to hedge funds. Co-founder of Exahuman, which lets a person drive a robot and feel what it touches, and founder of Gulpy, a game studio. Two SSRN papers, one on a delta-neutral BTC funding carry and one on intermediary leverage and asset returns, and climate research at Princeton HMEI on solar geoengineering.",
+      "He loves building. Former member of technical staff at Multiplier, a Y Combinator startup selling AI agents to hedge funds. Co-founder of Exahuman, which lets a person drive a robot and feel what it touches, and founder of Gulpy, a game studio. Two SSRN papers, one on a delta-neutral BTC funding carry and one on intermediary leverage and asset returns, and climate research at Princeton HMEI on solar geoengineering.",
       "Ask about any of those and I will go deeper.",
     );
   }
