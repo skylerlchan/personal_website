@@ -22,6 +22,7 @@ pnpm look piano   # everything there is to see of one picture, on a few large sh
 | `src/app/api/chat/`, `src/lib/guard.ts` | The chat, and what keeps it from becoming someone else's free API |
 | `src/components/AskDrawer.tsx`, `src/components/ask/` | What the chat looks like |
 | `src/app/asks/` | A private log of what people ask |
+| `src/lib/seen.ts` | What visitors look at, tap and ask the chat, sent to PostHog. `/?me` leaves your own browser out |
 | `docs/STYLE.md` | How it all looks and moves, and how to make more of it |
 | `tests/` | What must go on working, whichever pictures there are |
 

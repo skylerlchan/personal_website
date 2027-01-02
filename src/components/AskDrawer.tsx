@@ -197,12 +197,15 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
   async function ask(question: string) {
     const q = question.trim();
     if (!q || busy) return;
+    dispatchEvent(new CustomEvent("dot-ask", { detail: q }));
+    let said = "";
     setDraft("");
     setBusy(true);
     mood.current = { mode: "think", kick: 1 };
     const next: Turn[] = [...turns, { role: "user", content: q }];
     const mine = ++run.current;
     const say = (content: string) => {
+      said = content;
       if (mine === run.current) setTurns([...next, { role: "assistant", content }]);
     };
     say("");
@@ -258,6 +261,7 @@ export default function AskDrawer({ open, onClose }: { open: boolean; onClose: (
     } finally {
       abort.current = null;
       setBusy(false);
+      dispatchEvent(new CustomEvent("dot-answer", { detail: [q, said] }));
       if (window.matchMedia("(pointer: fine)").matches) inputRef.current?.focus(); // on a phone the keyboard would cover the answer
     }
   }

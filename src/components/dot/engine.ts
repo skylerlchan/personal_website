@@ -542,7 +542,7 @@ export function mount(o: { canvas: HTMLCanvasElement; /** What scrolls. */
   });
 
   // ---- The bar.
-  const tabs = new Tabs(o.bar, o.pop, o.parts, go, (i) => (wish = i), !calmly);
+  const tabs = new Tabs(o.bar, o.pop, o.parts, (i, keys) => (dispatchEvent(new CustomEvent("dot-jump", { detail: words[i].dataset.stop })), go(i, keys)), (i) => (wish = i), !calmly);
   const ask = document.querySelector<HTMLElement>(".ask-fab");
 
   // ---- Words. They never tilt, ride or crop. A picture arriving is small and leaves them room, so they are up early; one we fly into soon grows over them, so they go first.

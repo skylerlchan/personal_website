@@ -14,3 +14,6 @@ export const SITE_CONFIG = {
  * renders as plain text rather than shipping a dead link.
  */
 export const MULTIPLIER_URL = "";
+
+/** The public name of the PostHog project. It can only be written to, so it may be seen. */
+export const POSTHOG = "phc_nkSqSmTNdnZ9dSC7EP2gv4tp7HyXjWZPYr457zmFmY9K";

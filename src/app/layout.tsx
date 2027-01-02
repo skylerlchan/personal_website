@@ -4,7 +4,8 @@ import Shell from "@/components/layout/Shell";
 import { PLACE } from "@/components/dot/greeting";
 import { ground } from "@/components/dot/inks";
 import { PLAN } from "@/components/dot/plan";
-import { SITE_CONFIG } from "@/lib/constants";
+import { POSTHOG, SITE_CONFIG } from "@/lib/constants";
+import { seen } from "@/lib/seen";
 import "./globals.css";
 
 const geist = Geist({
@@ -142,11 +143,11 @@ export default function RootLayout({
       </head>
       <body>
         <Shell>{children}</Shell>
-        {/* Vercel counts the visits. By its plain tag, and after everything else. */}
+        {/* Vercel counts the visits, PostHog hears what they look at and tap (lib/seen.ts). After everything else. */}
         {process.env.NODE_ENV === "production" && (
           <script
             dangerouslySetInnerHTML={{
-              __html: `window.va=window.va||function(){(window.vaq=window.vaq||[]).push(arguments)};addEventListener("load",function(){document.head.appendChild(Object.assign(document.createElement("script"),{src:"/_vercel/insights/script.js",async:true}))})`,
+              __html: `window.va=window.va||function(){(window.vaq=window.vaq||[]).push(arguments)};addEventListener("load",function(){document.head.appendChild(Object.assign(document.createElement("script"),{src:"/_vercel/insights/script.js",async:true}));setTimeout(()=>(${seen})(${JSON.stringify(POSTHOG)}))})`,
             }}
           />
         )}
